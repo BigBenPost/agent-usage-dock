@@ -106,7 +106,7 @@ export const DEFAULT_RATES: RateEntry[] = [
   { match: ['gemini-4-hydrogen', 'gemini-4-hydrogen-tiered-high'], input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5, note: GOOGLE },
   { match: 'gemini-4-neon', input: 3, cacheRead: 0.15, cacheWrite: 3, output: 15, note: GOOGLE },
   { match: 'gemini-4-argon', input: 2, cacheRead: 0.1, cacheWrite: 2, output: 10, note: CURSOR },
-  { match: 'gemini-4-carbon', input: 2, cacheRead: 0.1, cacheWrite: 2, output: 10, note: GOOGLE + ' (introductory rate through 2026-11-30)' },
+  { match: 'gemini-4-carbon', input: 4, cacheRead: 0.2, cacheWrite: 4, output: 20, note: GOOGLE },
   { match: 'gemini-1.0-pro', input: 0.50, cacheRead: 0.50, cacheWrite: 0.50, output: 1.50, note: GOOGLE },
   { match: 'gpt-4o-mini', input: 0.15, cacheRead: 0.075, cacheWrite: 0.15, output: 0.60, note: OPENAI },
   { match: ['o3-mini', 'o1-mini'], input: 1.10, cacheRead: 0.55, cacheWrite: 1.10, output: 4.40, note: OPENAI },

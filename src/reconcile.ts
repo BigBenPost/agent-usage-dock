@@ -156,6 +156,31 @@ export function mergeLegacy(a?: LegacyBaseline, b?: LegacyBaseline): LegacyBasel
 }
 
 /**
+ * Drop any `(day, source)` group from a legacy baseline that is already 100% covered by `records`
+ * (every model counter reduced to 0 by `consume`). Partially covered groups stay at their original
+ * totals so later `aggregate()` passes never double-subtract.
+ */
+export function pruneCoveredLegacy(legacy: LegacyBaseline | undefined, records: Record<string, UsageRecord>): LegacyBaseline | undefined {
+  if (!legacy || !Object.keys(legacy.days).length) return legacy;
+  const remaining: Record<string, DayRecord> = structuredClone(legacy.days);
+  for (const rec of Object.values(records).sort((a, b) => compareCodeUnits(a.id, b.id))) {
+    const ts = rec.ts ?? Date.parse(`${rec.day}T00:00:00Z`);
+    if (ts <= legacy.before) consume(remaining[rec.day]?.[rec.source] ?? {}, rec);
+  }
+  const days: Record<string, DayRecord> = {};
+  for (const [day, sources] of Object.entries(legacy.days)) {
+    for (const [source, models] of Object.entries(sources)) {
+      const remModels = remaining[day]?.[source as Source];
+      const hasUncovered = remModels && Object.values(remModels).some(b => COUNTERS.some(k => b[k] > 0));
+      if (hasUncovered && models) (days[day] ??= {})[source as Source] = structuredClone(models);
+    }
+  }
+  const out: LegacyBaseline = { days, before: legacy.before };
+  if (legacy.sessions) out.sessions = structuredClone(legacy.sessions);
+  return out;
+}
+
+/**
  * On disk the session totals of a baseline sit beside it, not in it. A build that does not know them rebuilds `legacy` on its first
  * transaction and would take them with it; kept apart they stay where they are, and such a build cannot read what it ignores.
  */

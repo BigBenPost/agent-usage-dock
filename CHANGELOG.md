@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 — 2026-12-07
+
+- Prune fully covered legacy groups before merging reconciliation baselines.
+- Update built-in Gemini 4 Carbon rates from `$2`/`$0.1`/`$2`/`$10` to `$4`/`$0.2`/`$4`/`$20` per million tokens (removing the expired introductory rate note).
+
+
 ## 1.3.1 — 2026-11-25
 
 - Follow DSH links within the sessions root once; report broken, looping or escaping links as Incomplete and fail strict flushes while preserving history and unreadable cursors.

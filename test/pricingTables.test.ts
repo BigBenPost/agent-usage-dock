@@ -81,7 +81,7 @@ test('no price changed except the Claude rows of the Antigravity table, which no
     'gemini-4-hydrogen,gemini-4-hydrogen-tiered-high: 1.5/0.075/1.5/-/7.5',
     'gemini-4-neon: 3/0.15/3/-/15',
     'gemini-4-argon: 2/0.1/2/-/10',
-    'gemini-4-carbon: 2/0.1/2/-/10',
+    'gemini-4-carbon: 4/0.2/4/-/20',
     'gemini-1.0-pro: 0.5/0.5/0.5/-/1.5',
     'gpt-4o-mini: 0.15/0.075/0.15/-/0.6',
     'o3-mini,o1-mini: 1.1/0.55/1.1/-/4.4',
@@ -134,7 +134,8 @@ test('a model is priced under every spelling a provider or API gives it', () => 
   assert.deepEqual(rateOf('models/gemini-2.5-flash', 'antigravity'), [0.1, 0.025, 0.1, 0.1, 0.4]);
   for (const spelling of ['gemini-4-hydrogen', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-tiered-high', 'GEMINI-4-HYDROGEN-TIERED-HIGH', 'models/gemini-4-hydrogen']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
   for (const spelling of ['gemini-4-neon', 'gemini-4-neon-xhigh', 'models/gemini-4-neon']) assert.deepEqual(rateOf(spelling, 'antigravity'), [3, 0.15, 3, 3, 15], spelling);
-  for (const spelling of ['gemini-4-argon', 'gemini-4-argon-minimal', 'gemini-4-carbon', 'gemini-4-carbon-high']) assert.deepEqual(rateOf(spelling, 'antigravity'), [2, 0.1, 2, 2, 10], spelling);
+  for (const spelling of ['gemini-4-argon', 'gemini-4-argon-minimal']) assert.deepEqual(rateOf(spelling, 'antigravity'), [2, 0.1, 2, 2, 10], spelling);
+  for (const spelling of ['gemini-4-carbon', 'gemini-4-carbon-high']) assert.deepEqual(rateOf(spelling, 'antigravity'), [4, 0.2, 4, 4, 20], spelling);
 });
 
 test('spellings that name no priced model stay unpriced', () => {

@@ -3,7 +3,7 @@ import * as path from 'path';
 import { archiveDir, backupDir, currentArchiveFile, dailyBackup, loadArchive, saveArchive } from './backup';
 import { acquireFileLock } from './fileLock';
 import { Fence, fileStamp, publishPrivateFile, sweepOncePerProcess, tightenOwnedPath } from './privateFiles';
-import { aggregate, canonicalRecords, isUsageRecord, joinBaseline, LegacyBaseline, mergeLegacy, preferredRecord, sameAccounting, splitBaseline, usageRecordProblem } from './reconcile';
+import { aggregate, canonicalRecords, isUsageRecord, joinBaseline, LegacyBaseline, mergeLegacy, preferredRecord, pruneCoveredLegacy, sameAccounting, splitBaseline, usageRecordProblem } from './reconcile';
 import { cursorRecords, CursorMatcher, isCursorLedger } from './cursorLedger';
 import { isByModel, isDay, isDays, isLegacy, isSessionTotal, isSessionTotals } from './validation';
 import { FileState, safeModel } from './collectors/lines';
@@ -122,7 +122,7 @@ export function mergeData(base: StoreData, other: StoreData): StoreData {
   const codexProblems: string[] = [];
   out.records = canonicalRecords(out.records, codexProblems);
   if (codexProblems.length) out.codexProblems = codexProblems;
-  out.legacy = mergeLegacy(base.legacy, other.legacy);
+  out.legacy = mergeLegacy(pruneCoveredLegacy(base.legacy, out.records), pruneCoveredLegacy(other.legacy, out.records));
   out.files = { ...(base.files ?? {}) };
   if (base.health) out.health = base.health;
   if (base.sourceHealth) out.sourceHealth = base.sourceHealth;

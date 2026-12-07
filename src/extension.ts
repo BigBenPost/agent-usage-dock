@@ -320,7 +320,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const resolvedTheme = themeKind === vscode.ColorThemeKind.Dark || themeKind === vscode.ColorThemeKind.HighContrast ? 'dark' : 'light';
             const pluginVersion = typeof __DOCK_BUNDLE_VERSION__ === 'string'
               ? __DOCK_BUNDLE_VERSION__
-              : (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '1.3.1';
+              : (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '1.3.2';
 
             let lastPct = 0;
             const snapshot = await buildOfflineSnapshot(current.data, cfg, {

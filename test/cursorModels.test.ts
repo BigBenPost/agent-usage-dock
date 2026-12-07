@@ -120,7 +120,7 @@ test('every model in the ledger of Cursor is priced from the tables or from your
   assert.deepEqual(price('gemini-4-argon-high'), [2, 0.1, 10]);
   assert.deepEqual(price('gemini-4-hydrogen-xhigh'), [1.5, 0.075, 7.5]);
   assert.deepEqual(price('gemini-4-neon-high'), [3, 0.15, 15]);
-  assert.deepEqual(price('gemini-4-carbon-high'), [2, 0.1, 10]);
+  assert.deepEqual(price('gemini-4-carbon-high'), [4, 0.2, 20]);
   assert.deepEqual(price('gemini-3.5-flash'), [1.5, 0.15, 9]);
   assert.equal(new Pricing().rateFor('composer-2.5', 'claude'), undefined, 'the Composer rows belong to Cursor, not to every tool');
   const scoped = new Pricing({ 'cursor/gpt-5.5': { output: 31 } });

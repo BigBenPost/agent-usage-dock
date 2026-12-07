@@ -192,3 +192,44 @@ test('unchanged polling keeps live timestamps without rewriting the full ledger;
   assert.notEqual(await fs.readFile(file, 'utf8'), original);
   assert.equal((await UsageStore.load(file)).data.sourceHealth?.antigravity?.status, 'incomplete');
 });
+
+test('importing legacy with a different cutoff succeeds when local legacy buckets are already covered by records', async () => {
+  const root = await temporaryDirectory('legacy-covered-'), file = path.join(root, 'usage-v3.json');
+  const macCutoff = Date.parse('2026-11-15T01:31:23Z');
+  const winCutoff = Date.parse('2026-11-24T12:29:57Z');
+  const macRec = {
+    id: 'antigravity:mac-1', source: 'antigravity', day: '2026-11-15', ts: Date.parse('2026-11-15T01:00:00Z'),
+    model: 'gemini-3.8-flash', tokens: { input: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 20 },
+  };
+  const winPartialRec = {
+    id: 'claude:win-1', source: 'claude', day: '2026-11-18', ts: Date.parse('2026-11-18T10:00:00Z'),
+    model: 'claude-sonnet-5-5', tokens: { input: 50, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 10 },
+  };
+  await fs.writeFile(file, JSON.stringify({
+    version: 3, days: {},
+    records: { [macRec.id]: macRec, [winPartialRec.id]: winPartialRec },
+    legacy: {
+      before: macCutoff,
+      days: { '2026-11-15': { antigravity: { 'gemini-3.8-flash': { requests: 1, input: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 20 } } } },
+    },
+  }));
+  const winShard = path.join(root, 'legacy_win.json');
+  await fs.writeFile(winShard, JSON.stringify({
+    version: 3, days: {}, records: {},
+    legacy: {
+      before: winCutoff,
+      days: {
+        '2026-11-10': { claude: { 'claude-sonnet-5-5': { requests: 2, input: 300, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 40 } } },
+        '2026-11-18': { claude: { 'claude-sonnet-5-5': { requests: 3, input: 200, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 30 } } },
+      },
+    },
+  }));
+  const store = await UsageStore.load(file);
+  await store.absorb(winShard);
+  // 2026-11-15 (macRec: 120) + 2026-11-10 (winLegacy: 340) + 2026-11-18 (winPartialRec 60 + remaining 170 = 230) = 690
+  assert.equal(summarize(store.data, new Pricing(), winCutoff).tokensTotal, 690);
+  // Reload and re-import must stay idempotent without double-subtracting the partially covered 2026-11-18 bucket.
+  const reloaded = await UsageStore.load(file);
+  await reloaded.absorb(winShard);
+  assert.equal(summarize(reloaded.data, new Pricing(), winCutoff).tokensTotal, 690);
+});
