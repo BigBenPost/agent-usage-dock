@@ -1,9 +1,24 @@
 import { createHash } from 'crypto';
-import type { UsageRecord } from './types';
-import { isCount, isObject } from './validation';
+import { safeModel } from './collectors/lines';
+import { TOKEN_KEYS, type TokenBucket, type UsageRecord } from './types';
+import { compareCodeUnits, isCount, isDay, isObject, isTime } from './validation';
 
 /** 1970-01-01 to 9999-12-31, the instants that have a four-digit year and so a valid accounting day. */
 const MAX_TIME_MS = 253402300799999;
+
+export const CURSOR_DAILY_PREFIX = 'cursor:daily:';
+export const isCursorDailyId = (id: string): boolean => id.startsWith(CURSOR_DAILY_PREFIX);
+
+export function shiftDay(day: string, deltaDays: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+export interface ParsedCursorLedger {
+  events: UsageRecord[];
+  daily: Record<string, Record<string, TokenBucket>>;
+  account?: string;
+  lastFetchAt?: number;
+}
 
 /**
  * The usage ledger of the cursor-usage-monitor extension (`~/.cursor-usage-monitor/usage.json`): version 1, one tuple per request,
@@ -51,6 +66,100 @@ export function cursorRecords(ledger: { events: unknown[] }): UsageRecord[] {
       ts: time,
     };
   });
+}
+
+function addDailyBucket(target: TokenBucket, add: TokenBucket): void {
+  const keys = ['requests', ...TOKEN_KEYS] as const;
+  for (const k of keys) {
+    if (add[k] > Number.MAX_SAFE_INTEGER - target[k]) throw new Error('daily bucket exceeds safe integer range');
+  }
+  for (const k of keys) target[k] += add[k];
+}
+
+/**
+ * Parses and strictly validates a cursor-usage-monitor ledger (`version: 1`): raw events, folded daily buckets,
+ * optional account hash, and monitor `meta.lastFetchAt`.
+ */
+export function parseCursorLedger(value: unknown): ParsedCursorLedger {
+  if (!isCursorLedger(value)) throw new Error('not a version 1 Cursor usage ledger');
+  const raw = value as Record<string, unknown>;
+  const events = cursorRecords(value);
+  const daily: Record<string, Record<string, TokenBucket>> = {};
+  if (raw.daily !== undefined) {
+    if (!isObject(raw.daily)) throw new Error('daily is not an object');
+    for (const [day, models] of Object.entries(raw.daily)) {
+      if (!isDay(day)) throw new Error('daily contains an invalid day');
+      if (!isObject(models)) throw new Error(`daily entry for ${day} is not an object`);
+      const byModel: Record<string, TokenBucket> = {};
+      for (const [rawModel, bucket] of Object.entries(models)) {
+        if (typeof rawModel !== 'string' || rawModel === '') throw new Error(`daily entry for ${day} has no model`);
+        if (!isObject(bucket)) throw new Error(`daily entry for ${day} has malformed model bucket`);
+        const { requests, input, output, cacheRead, cacheWrite } = bucket;
+        if (!isCount(requests) || requests < 1) throw new Error(`daily entry for ${day} has invalid request count`);
+        if (![input, output, cacheRead, cacheWrite].every(isCount)) throw new Error(`daily entry for ${day} has invalid token counts`);
+        const model = safeModel(rawModel);
+        const parsedBucket: TokenBucket = { requests, input: input as number, cacheRead: cacheRead as number, cacheWrite: cacheWrite as number, cacheWrite1h: 0, output: output as number };
+        if (byModel[model]) addDailyBucket(byModel[model], parsedBucket);
+        else byModel[model] = parsedBucket;
+      }
+      if (Object.keys(byModel).length) daily[day] = byModel;
+    }
+  }
+  const account = typeof raw.account === 'string' && raw.account.length > 0 && raw.account.length <= 256 ? raw.account : undefined;
+  const lastFetchAt = isObject(raw.meta) && isTime(raw.meta.lastFetchAt) ? raw.meta.lastFetchAt : undefined;
+  return { events, daily, ...(account !== undefined ? { account } : {}), ...(lastFetchAt !== undefined ? { lastFetchAt } : {}) };
+}
+
+/**
+ * Converts monitor folded `daily` buckets into Cursor UsageRecords while guarding against UTC/local double-counting:
+ * a day is imported only when dock holds zero event-level Cursor records on that day and, if events are present,
+ * strictly before `earliestEventUtcDay - 1 day` (or, when events are empty, with zero held event-level Cursor records
+ * on `day - 1`, `day`, and `day + 1`).
+ */
+export function cursorDailyRecords(
+  daily: Record<string, Record<string, TokenBucket>>,
+  incomingEvents: readonly UsageRecord[],
+  heldRecords: Record<string, UsageRecord> = {},
+): UsageRecord[] {
+  const heldEventDays = new Set<string>();
+  for (const rec of Object.values(heldRecords)) {
+    if (rec.source === 'cursor' && !isCursorDailyId(rec.id)) heldEventDays.add(rec.day);
+  }
+  let earliestEventUtcDay: string | undefined;
+  for (const rec of incomingEvents) {
+    if (rec.source === 'cursor' && !isCursorDailyId(rec.id)) {
+      if (earliestEventUtcDay === undefined || rec.day < earliestEventUtcDay) earliestEventUtcDay = rec.day;
+    }
+  }
+  const cutoffDay = earliestEventUtcDay ? shiftDay(earliestEventUtcDay, -1) : undefined;
+  const out: UsageRecord[] = [];
+  for (const day of Object.keys(daily).sort(compareCodeUnits)) {
+    if (heldEventDays.has(day)) continue;
+    if (cutoffDay !== undefined) {
+      if (!(day < cutoffDay)) continue;
+    } else if (heldEventDays.has(shiftDay(day, -1)) || heldEventDays.has(shiftDay(day, 1))) {
+      continue;
+    }
+    const byModel = daily[day];
+    for (const model of Object.keys(byModel).sort(compareCodeUnits)) {
+      const bucket = byModel[model];
+      out.push({
+        id: `${CURSOR_DAILY_PREFIX}${day}:${model}`,
+        source: 'cursor',
+        day,
+        model,
+        requests: bucket.requests,
+        tokens: {
+          input: bucket.input,
+          cacheRead: bucket.cacheRead,
+          cacheWrite: bucket.cacheWrite,
+          cacheWrite1h: 0,
+          output: bucket.output,
+        },
+      });
+    }
+  }
+  return out;
 }
 
 const CURSOR_ID = /^(cursor:\d+:[0-9a-f]{10})(?::\d+)?$/;

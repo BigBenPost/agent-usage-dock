@@ -39,6 +39,14 @@ export function codexHome(configured?: string): string {
   return resolveHome(configured || process.env.CODEX_HOME || path.join(os.homedir(), '.codex'));
 }
 
+export function cursorMonitorHome(configured?: string): string {
+  return resolveHome(configured || process.env.CURSOR_USAGE_MONITOR_HOME || path.join(os.homedir(), '.cursor-usage-monitor'));
+}
+
+export function cursorLedgerFile(configured?: string): string {
+  return path.join(cursorMonitorHome(configured), 'usage.json');
+}
+
 export function claudeProjects(home = claudeHome()): string {
   return path.join(home, 'projects');
 }

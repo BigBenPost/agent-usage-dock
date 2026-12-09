@@ -29,6 +29,9 @@ export interface Config {
   claudeEnabled?: boolean;
   codexHome?: string;
   codexEnabled?: boolean;
+  cursorSyncEnabled?: boolean;
+  cursorSyncIntervalHours?: number;
+  cursorMonitorHome?: string;
   tokenBudgetLimit?: number;
   budgetLimit: number;
   warningThreshold: number;
@@ -38,7 +41,7 @@ export interface Config {
   rates: RateOverrides;
 }
 
-const MACHINE_KEYS = new Set(['antigravityHome', 'antigravityEnabled', 'dshHome', 'dshEnabled', 'claudeHome', 'claudeEnabled', 'codexHome', 'codexEnabled']);
+const MACHINE_KEYS = new Set(['antigravityHome', 'antigravityEnabled', 'dshHome', 'dshEnabled', 'claudeHome', 'claudeEnabled', 'codexHome', 'codexEnabled', 'cursorSyncEnabled', 'cursorSyncIntervalHours', 'cursorMonitorHome']);
 const KEYS = [...MACHINE_KEYS, 'budgetMode', 'dashboardTheme', 'timeZone', 'tooltipChart', 'statusBarStyle', 'levelIndicator', 'tokenBudgetLimit', 'budgetLimit', 'warningThreshold', 'criticalThreshold', 'pollIntervalSeconds', 'correctionFactor', 'rates'];
 
 export function settingTarget(config: vscode.WorkspaceConfiguration, key: string): vscode.ConfigurationTarget {

@@ -8,7 +8,7 @@ import type { PricingPart } from './projection';
 import { ACTIVE_WINDOW_MS, isScanned, Source, SOURCE_LABELS, SOURCES, Tokens } from './types';
 
 import type { SessionDetail } from './sessionDetail';
-import { conversationFacts, type DayRow, FAMILIES, FAMILY_LABELS, formatSpan, formatTokens, formatTokensCompact, groupModels, type KindRate, kindRates, ModelFamily, modelFamily, modelLabel, ModelGroup, modelKey, monthLabel, MONTH_NAMES, plural, ratesOf, scaleTokens, SessionRow, Summary, usd } from './summary';
+import { conversationFacts, type DayRow, FAMILIES, FAMILY_LABELS, formatSpan, formatTokens, formatTokensCompact, groupModels, hasCollectionAttention, type KindRate, kindRates, ModelFamily, modelFamily, modelLabel, ModelGroup, modelKey, monthLabel, MONTH_NAMES, plural, ratesOf, scaleTokens, SessionRow, Summary, usd } from './summary';
 import { DISPLAY_ZONES, DisplayZone, isDisplayZone, stamp, ZONE_ORDER } from './timeZone';
 
 const SESSIONS_SHOWN = 15;
@@ -730,12 +730,12 @@ export function renderBody(s: Summary, cfg: Config, view = sessionView(undefined
   <div><h1>${GEMINI_ICON}<span class="usage">agent-usage-dock</span></h1>${monthNav(s)}<div class="sub">${monthRange(s.month, s.daysInMonth)} · billing cycle UTC${s.isCurrent ? '' : ' · priced at the current rates'}</div></div>
   <div class="meta">${meta}</div>
 </header>
-${s.health?.problems.length ? '<p class="banner warn">Incomplete scan: some usage may be missing. See Collection status below.</p>' : ''}
+${hasCollectionAttention(s) ? '<p class="banner warn">Incomplete scan: some usage may be missing. See Collection status below.</p>' : ''}
 ${s.unpriced.length ? `<p class="banner warn">Some token types are unpriced and excluded from estimated costs. Models affected: ${s.unpriced.map(untrusted).join(', ')}.</p>` : ''}
 <div class="pair">${hero(s, cfg)}${dailyChart(s, cfg)}</div>
 ${modelCards(s)}
 ${sessionsSection(s, cfg.timeZone, view, !!offline)}
-${renderHealth(s)}
+${renderHealth(s, cfg, !!offline)}
 <ul class="notes">
   <li>Historical months are recalculated at current rates. Verify provider and context tiers before setting a money budget.</li>
   <li>Correction factor: ${esc(s.correctionFactor)}. Rates and the factor are set in the <code>agyTokenTracker</code> settings.</li>
@@ -826,22 +826,78 @@ const HEALTH_LABELS: Record<string, string> = { ok: 'Ready', incomplete: 'Incomp
 const healthTone = (status?: string): 'ready' | 'attention' | 'absent' | 'pending' =>
   status === 'ok' ? 'ready' : status === 'incomplete' ? 'attention' : status === 'not-found' ? 'absent' : 'pending';
 
-function renderHealth(s: Summary): string {
+function cursorCadence(hours?: number): string {
+  const value = typeof hours === 'number' && Number.isFinite(hours) && hours >= 0 ? hours : 24;
+  return value === 0 ? 'On every refresh' : `Every ${value}h`;
+}
+
+function renderHealth(s: Summary, cfg: Config, offline = false): string {
   const stamp = (value?: string): string => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : 'Never';
+  const stampMs = (value?: number): string => typeof value === 'number' && Number.isFinite(value) ? new Date(value).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : 'Never';
   const sources = SOURCES.map(source => ({ source, h: s.sourceHealth?.[source] }));
   const problems = [...new Set([...(s.health?.problems ?? []), ...sources.flatMap(({ h }) => h?.problems ?? [])])];
-  const attention = problems.length > 0 || sources.some(({ h }) => h?.status === 'incomplete');
-  // A tool that keeps nothing on this machine is not scanned: it has records or it has none, and they come from a ledger that was brought in.
+  const attention = hasCollectionAttention(s);
   const imported = (source: Source): boolean => !isScanned(source) && s.recorded.includes(source);
-  const stateOf = (h: { status: string } | undefined, source: Source): string => (isScanned(source) ? (h ? HEALTH_LABELS[h.status] ?? 'Unknown' : 'Not scanned') : imported(source) ? 'Imported' : 'No data');
-  const toneOf = (h: { status: string } | undefined, source: Source): ReturnType<typeof healthTone> => (isScanned(source) ? healthTone(h?.status) : imported(source) ? 'ready' : 'absent');
+  const stateOf = (h: { status: string } | undefined, source: Source): string => {
+    if (isScanned(source)) return h ? HEALTH_LABELS[h.status] ?? 'Unknown' : 'Not scanned';
+    if (!h) return imported(source) ? 'Imported' : 'No data';
+    if (h.status === 'disabled') return imported(source) ? 'Imported' : 'Sync off';
+    if (h.status === 'ok') return 'Following';
+    if (h.status === 'not-found') return 'No ledger yet';
+    if (h.status === 'incomplete') return 'Incomplete';
+    return 'Unknown';
+  };
+  const toneOf = (h: { status: string } | undefined, source: Source): ReturnType<typeof healthTone> => {
+    if (isScanned(source)) return healthTone(h?.status);
+    if (!h) return imported(source) ? 'ready' : 'absent';
+    if (h.status === 'disabled') return imported(source) ? 'ready' : 'absent';
+    if (h.status === 'ok') return 'ready';
+    if (h.status === 'not-found') return 'absent';
+    if (h.status === 'incomplete') return 'attention';
+    return 'pending';
+  };
   const flag = attention ? `<span class="health-flag attention"><i class="health-dot"></i>Needs attention${problems.length ? ` · ${plural(problems.length, 'issue')}` : ''}</span>` : '';
   const chips = sources.map(({ source, h }) => `<span class="health-chip ${toneOf(h, source)}"><i class="dot ${source}"></i><b>${SOURCE_LABELS[source]}</b><em>${stateOf(h, source)}</em></span>`).join('');
   const since = text(s.firstDay);
   const card = ({ source, h }: (typeof sources)[number]): string => {
     if (!isScanned(source)) {
-      const note = `${SOURCE_LABELS[source]} keeps no usage on this machine, so its records come from a ledger that is brought in.`;
-      return `<article class="mcard source-health"><div class="srow1"><i class="dot ${source}"></i><b class="name">${SOURCE_LABELS[source]}</b><span class="health-badge ${imported(source) ? 'ready' : 'pending'}">${stateOf(h, source)}</span></div><p class="health-note">${note}</p></article>`;
+      if (!h) {
+        const note = `${SOURCE_LABELS[source]} keeps no usage on this machine, so its records come from a ledger that is brought in.`;
+        return `<article class="mcard source-health"><div class="srow1"><i class="dot ${source}"></i><b class="name">${SOURCE_LABELS[source]}</b><span class="health-badge ${imported(source) ? 'ready' : 'pending'}">${stateOf(h, source)}</span></div><p class="health-note">${note}</p></article>`;
+      }
+      const badge = h.status === 'ok' || (h.status === 'disabled' && imported(source)) ? 'ready' : h.status === 'incomplete' ? 'attention' : 'pending';
+      const sync = s.cursorSync;
+      let body = '';
+      if (h.status === 'disabled') {
+        const extra = sync?.updatesAvailable ? ' Newer usage is available in Cursor Usage Monitor.' : '';
+        const actions = offline
+          ? ''
+          : '<div class="health-actions"><button type="button" class="linkbtn" data-action="sync-cursor" data-focus="cursor-sync-once">Sync once</button><button type="button" class="linkbtn" data-action="enable-cursor-sync" data-focus="cursor-enable-sync">Enable daily sync</button></div>';
+        body = `<p class="health-note">Opt-in daily sync from Cursor Usage Monitor is off.${extra}</p>${actions}`;
+      } else if (h.status === 'ok') {
+        const rows = [
+          sync?.monitorLastFetchAt !== undefined ? `<dt>Monitor last fetch</dt><dd>${esc(stampMs(sync.monitorLastFetchAt))}</dd>` : '',
+          `<dt>Last sync</dt><dd>${esc(stamp(sync?.lastSyncedAt ?? h.succeededAt))}</dd>`,
+          `<dt>Cadence</dt><dd>${esc(cursorCadence(cfg.cursorSyncIntervalHours))}</dd>`,
+        ].filter(Boolean).join('');
+        const accountNote = sync?.accountChangedAt
+          ? `<p class="health-note">Cursor account changed on ${esc(stamp(sync.accountChangedAt))}; earlier history was preserved.</p>`
+          : '';
+        const fold = h.root ? `<details class="diagnostic" data-key="log-folder-${source}"><summary data-focus="log-folder-${source}-toggle">Ledger file</summary><code>${untrusted(h.root)}</code></details>` : '';
+        const actions = offline
+          ? ''
+          : '<div class="health-actions"><button type="button" class="linkbtn" data-action="sync-cursor" data-focus="cursor-sync-now">Sync now</button></div>';
+        body = `<p class="health-note">Following Cursor Usage Monitor.</p><dl class="health-facts">${rows}</dl>${accountNote}${fold}${actions}`;
+      } else if (h.status === 'not-found') {
+        body = `<p class="health-note">No Cursor Usage Monitor ledger at <code>${untrusted(h.root)}</code> yet.</p>`;
+      } else {
+        const fold = h.root ? `<details class="diagnostic" data-key="log-folder-${source}"><summary data-focus="log-folder-${source}-toggle">Ledger file</summary><code>${untrusted(h.root)}</code></details>` : '';
+        const actions = offline
+          ? ''
+          : '<div class="health-actions"><button type="button" class="linkbtn" data-action="sync-cursor" data-focus="cursor-sync-now">Sync now</button></div>';
+        body = `<dl class="health-facts"><dt>Last sync</dt><dd>${esc(stamp(sync?.lastSyncedAt ?? h.succeededAt))}</dd></dl>${h.problems.length ? `<p class="health-issue">${untrusted(h.problems[0])}</p>` : ''}${fold}${actions}`;
+      }
+      return `<article class="mcard source-health"><div class="srow1"><i class="dot ${source}"></i><b class="name">${SOURCE_LABELS[source]}</b><span class="health-badge ${badge}">${stateOf(h, source)}</span></div>${body}</article>`;
     }
     const badge = h?.status === 'ok' ? 'ready' : h?.status === 'incomplete' ? 'attention' : 'pending';
     const facts = h?.status === 'not-found'

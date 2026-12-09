@@ -47,6 +47,8 @@ export interface UsageRecord {
   provider?: string;
   day: string;
   model: string;
+  /** Number of requests represented by this record (default 1; > 1 for folded daily buckets). */
+  requests?: number;
   tokens: Tokens;
   /** Log session the request belongs to. Requests without one are still priced, just not listed under a session. */
   session?: string;

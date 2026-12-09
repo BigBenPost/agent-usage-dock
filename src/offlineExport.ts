@@ -103,7 +103,7 @@ export interface BuildSnapshotOptions {
  * Clones the ledger before reading session logs so concurrent background polls cannot introduce drift.
  */
 export async function buildOfflineSnapshot(
-  data: Pick<StoreData, 'days' | 'sessions' | 'firstDay' | 'legacy' | 'health' | 'sourceHealth' | 'files'>,
+  data: Pick<StoreData, 'days' | 'sessions' | 'firstDay' | 'legacy' | 'health' | 'sourceHealth' | 'cursorSync' | 'files'>,
   cfg: Config,
   options: BuildSnapshotOptions,
 ): Promise<OfflineSnapshot> {
@@ -116,6 +116,7 @@ export async function buildOfflineSnapshot(
     legacy: data.legacy,
     health: data.health,
     sourceHealth: data.sourceHealth,
+    cursorSync: data.cursorSync,
     files: data.files,
   });
   const active = [...activeSessionKeys(cloned.files, now)].sort();
@@ -157,6 +158,7 @@ export async function buildOfflineSnapshot(
       legacy: cloned.legacy,
       health: cloned.health,
       sourceHealth: cloned.sourceHealth,
+      cursorSync: cloned.cursorSync,
       active,
     },
     sessionInfos,

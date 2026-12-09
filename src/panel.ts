@@ -13,6 +13,8 @@ export interface SessionProvider {
   /** The zone as the page sent it (`UTC` or `SGT`), not checked. The extension saves it in the settings, which re-renders the page. */
   setTimeZone(zone: unknown): void;
   configureRates?(): Promise<void>;
+  syncCursor?(): Promise<void>;
+  enableCursorSync?(): Promise<void>;
 }
 
 export class UsagePanel {
@@ -129,6 +131,10 @@ export class UsagePanel {
       this.sessions.setTimeZone(zone);
     } else if (type === 'configureRates') {
       await this.sessions.configureRates?.();
+    } else if (type === 'syncCursor') {
+      await this.sessions.syncCursor?.();
+    } else if (type === 'enableCursorSync') {
+      await this.sessions.enableCursorSync?.();
     }
   }
 }

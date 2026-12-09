@@ -3,10 +3,11 @@ import { parseClaudeLine } from './collectors/claudeCode';
 import { parseCodexLine } from './collectors/codex';
 import { scanDsh } from './collectors/dsh';
 import { FileState, LineScanOptions, scanDir } from './collectors/lines';
+import { buildCursorIncomingRecords, cursorSyncFacts, nextCursorSyncState, prepareCursorSync } from './cursorSync';
 import { claudeHome, claudeProjects, codexHome, codexLogRoots, dataPaths, dshHome } from './paths';
 import { rebuildBackup } from './backup';
 import { isUsageRecord } from './reconcile';
-import { UsageStore } from './store';
+import { type CursorSyncState, UsageStore } from './store';
 import { promises as fs } from 'fs';
 import { SCANNED_SOURCES, ScannedSource, SOURCE_LABELS, Source, UsageRecord } from './types';
 
@@ -41,8 +42,8 @@ async function collectJsonl(source: Source, roots: string[], files: Record<strin
   return { records, problems, changedFiles };
 }
 
-interface RefreshOptions extends LineScanOptions {
-  source?: ScannedSource | 'all';
+export interface RefreshOptions extends LineScanOptions {
+  source?: Source | 'all';
   antigravityEnabled?: boolean;
   dshHome?: string;
   dshEnabled?: boolean;
@@ -50,6 +51,11 @@ interface RefreshOptions extends LineScanOptions {
   claudeEnabled?: boolean;
   codexHome?: string;
   codexEnabled?: boolean;
+  cursorSyncEnabled?: boolean;
+  cursorSyncIntervalHours?: number;
+  cursorMonitorHome?: string;
+  forceCursorSync?: boolean;
+  now?: number;
 }
 
 interface SourceCollection extends Collection {
@@ -91,6 +97,7 @@ function reportRejected(store: UsageStore, results: SourceCollection[]): void {
   let last: SourceCollection | undefined;
   for (const { id, reason } of rejected.slice(0, MAX_REPORTED_REJECTIONS)) {
     const owner = results.find(r => id.startsWith(r.source + ':')) ?? results[0];
+    if (!owner) continue;
     owner.problems.push(`Rejected usage record ${id}: ${reason}`);
     owner.status = 'incomplete';
     last = owner;
@@ -99,8 +106,11 @@ function reportRejected(store: UsageStore, results: SourceCollection[]): void {
 }
 
 const HEALTH_HEARTBEAT_MS = 15 * 60_000;
-const healthFacts = (health: UsageStore['data']['sourceHealth']) => JSON.stringify(Object.fromEntries(Object.entries(health ?? {})
-  .map(([source, value]) => [source, { root: value.root, status: value.status, problems: value.problems }])));
+const healthFacts = (health: UsageStore['data']['sourceHealth'], cursorSync?: CursorSyncState) => JSON.stringify({
+  sources: Object.fromEntries(Object.entries(health ?? {})
+    .map(([source, value]) => [source, { root: value.root, status: value.status, problems: value.problems }])),
+  cursorSync: cursorSyncFacts(cursorSync),
+});
 
 /** Collect without the write lock; merge facts under the lock against freshly loaded history. */
 export async function refreshUsage(store: UsageStore, file: string, configured?: string, rebuild = false, options: RefreshOptions = {}) {
@@ -120,6 +130,27 @@ export async function refreshUsage(store: UsageStore, file: string, configured?:
   const results: SourceCollection[] = [];
   for (const source of SCANNED_SOURCES) {
     if (selected === 'all' || source === selected) results.push(await collectSource(source, local[source], options.signal));
+  }
+  const cursorPlan = selected === 'all' || selected === 'cursor'
+    ? await prepareCursorSync(store.data, {
+      cursorSyncEnabled: options.cursorSyncEnabled,
+      cursorSyncIntervalHours: options.cursorSyncIntervalHours,
+      cursorMonitorHome: options.cursorMonitorHome,
+      forceCursorSync: options.forceCursorSync,
+      rebuild,
+      now: options.now,
+      signal: options.signal,
+    })
+    : undefined;
+  if (cursorPlan) {
+    results.push({
+      source: 'cursor',
+      root: cursorPlan.root,
+      status: cursorPlan.status,
+      problems: [...cursorPlan.problems],
+      records: [],
+      changedFiles: cursorPlan.changedFiles,
+    });
   }
   const result = {
     records: results.flatMap(r => r.records),
@@ -148,8 +179,16 @@ export async function refreshUsage(store: UsageStore, file: string, configured?:
           evidence: { kind: 'transcript', revision: 0, parserVersion: 3, ...rec.evidence, antigravityMetadataAt: metadata.updatedAt } });
       }
     }
-    const changed = store.addRecords(result.records);
+    const incoming = cursorPlan?.didSync && cursorPlan.parsed
+      ? [...result.records, ...buildCursorIncomingRecords(cursorPlan.parsed, store.data.records)]
+      : result.records;
+    const changed = store.addRecords(incoming);
     reportRejected(store, results);
+    const cursorResult = cursorPlan ? results.find(r => r.source === 'cursor') : undefined;
+    if (cursorPlan && cursorResult) {
+      if (cursorPlan.fileState && cursorResult.status === 'ok') files[cursorPlan.root] = cursorPlan.fileState;
+      else if (cursorPlan.fileState === null) delete files[cursorPlan.root];
+    }
     const codexResult = results.find(r => r.source === 'codex' && (r.status === 'ok' || r.status === 'incomplete'));
     if (codexResult && store.data.codexProblems?.length) {
       codexResult.problems.push(...store.data.codexProblems);
@@ -161,19 +200,27 @@ export async function refreshUsage(store: UsageStore, file: string, configured?:
         if (files[key]) store.data.files[key] = files[key]; else delete store.data.files[key];
       }
     }
-    const previousHealth = healthFacts(store.data.sourceHealth);
+    const nowMs = options.now ?? Date.now();
+    const previousHealth = healthFacts(store.data.sourceHealth, store.data.cursorSync);
     const lastAttempt = Date.parse(store.checkpointedAttempt ?? '');
-    const heartbeatDue = !Number.isFinite(lastAttempt) || Date.now() - lastAttempt >= HEALTH_HEARTBEAT_MS;
-    const stamp = new Date().toISOString();
+    const heartbeatDue = !Number.isFinite(lastAttempt) || nowMs - lastAttempt >= HEALTH_HEARTBEAT_MS;
+    const stamp = new Date(nowMs).toISOString();
     store.data.sourceHealth ??= {};
     for (const { source, root, status, problems } of results) {
+      if (source === 'cursor' && cursorPlan?.throttled) continue;
       const previous = store.data.sourceHealth[source];
-      store.data.sourceHealth[source] = { root, status, attemptedAt: stamp, succeededAt: status === 'ok' ? stamp : previous?.root === root ? previous.succeededAt : undefined, problems };
+      const succeededAt = source === 'cursor' && cursorPlan?.unchangedFile
+        ? previous?.succeededAt
+        : status === 'ok' ? stamp : previous?.root === root ? previous.succeededAt : undefined;
+      store.data.sourceHealth[source] = { root, status, attemptedAt: stamp, succeededAt, problems };
+    }
+    if (cursorPlan && cursorResult) {
+      const nextSync = nextCursorSyncState(store.data.cursorSync, cursorPlan, cursorResult.status);
+      if (nextSync) store.data.cursorSync = nextSync;
     }
     const allProblems = Object.values(store.data.sourceHealth).flatMap(h => h.problems);
-    const persistentChange = heartbeatDue || previousHealth !== healthFacts(store.data.sourceHealth) || changed > 0 || rebuild || JSON.stringify(store.data.files) !== JSON.stringify(before) || !store.data.health || store.data.health.root !== paths.home || JSON.stringify(store.data.health.problems) !== JSON.stringify(allProblems);
-    const now = new Date().toISOString();
-    store.data.health = { root: paths.home, attemptedAt: now, succeededAt: allProblems.length ? store.data.health?.succeededAt : now, problems: allProblems };
+    const persistentChange = heartbeatDue || previousHealth !== healthFacts(store.data.sourceHealth, store.data.cursorSync) || changed > 0 || rebuild || JSON.stringify(store.data.files) !== JSON.stringify(before) || !store.data.health || store.data.health.root !== paths.home || JSON.stringify(store.data.health.problems) !== JSON.stringify(allProblems);
+    store.data.health = { root: paths.home, attemptedAt: stamp, succeededAt: allProblems.length ? store.data.health?.succeededAt : stamp, problems: allProblems };
     if (persistentChange) store.markDirty();
     await checkpoint();
     await store.archive();

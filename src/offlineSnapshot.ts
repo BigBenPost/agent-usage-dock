@@ -33,6 +33,7 @@ export interface OfflineSnapshot {
     legacy?: LegacyBaseline;
     health?: StoreData['health'];
     sourceHealth?: StoreData['sourceHealth'];
+    cursorSync?: StoreData['cursorSync'];
     active: string[];
   };
   sessionInfos: Record<string, SessionInfo | undefined>;

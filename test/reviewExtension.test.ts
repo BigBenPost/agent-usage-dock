@@ -9,7 +9,7 @@ import { captureIntervals, FakeUri, installFakeVscode } from './vscodeFake';
 const fake = installFakeVscode();
 const { activate } = require('../src/extension') as typeof import('../src/extension');
 
-const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
+const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME'];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const today = new Date().toISOString().slice(0, 10);
 
@@ -33,15 +33,15 @@ async function launch(models: string[], settings: Record<string, unknown> = {}) 
   const intervals = captureIntervals();
   const context = { subscriptions: [] as { dispose(): unknown }[], extensionPath: extension, extensionUri: new FakeUri(extension) };
   await activate(context as never);
-  const waitFor = async (label: string, condition: () => boolean) => {
-    for (let waited = 0; !condition(); waited += 10) {
+  const waitFor = async (label: string, condition: () => boolean | Promise<boolean>) => {
+    for (let waited = 0; !(await condition()); waited += 10) {
       if (waited > 8000) throw new Error(`timed out waiting for ${label}\n${fake.log}`);
       await sleep(10);
     }
   };
   await waitFor('the first poll', () => /usage records added or updated/.test(fake.log));
   return {
-    state, antigravity, waitFor,
+    root, state, claude, antigravity, waitFor,
     command: (id: string) => fake.commands.get(id)!,
     close: async () => {
       for (const subscription of [...context.subscriptions].reverse()) subscription.dispose();
@@ -68,6 +68,7 @@ test('the dashboard names the ledger file and the archive folder the extension r
     assert.doesNotMatch(fold.textContent!, new RegExp(path.basename(app.antigravity)));
     const card = [...document.querySelectorAll('.source-health')].find((article) => article.querySelector('.name')!.textContent === 'Antigravity');
     assert.equal(card?.querySelector('details code')?.textContent, app.antigravity, 'the log folder stays on the card of its tool');
+    panel.dispose();
   } finally { await app.close(); }
 });
 
@@ -92,5 +93,59 @@ test('Configure Rates carries the rates of the old section over to the new one w
     fake.inputAnswers.push('7', '', '', '', '');
     await app.command('agyTokenTracker.configureRates')();
     assert.deepEqual(fake.updates.map((update) => [update.key, update.value, update.target]), [['rates', { 'claude/other-model': { input: 9 }, 'claude/a-unpriced': { input: 7 } }, 1]]);
+  } finally { await app.close(); }
+});
+
+test('UI/budget/rate-only config edits re-render without triggering a disk poll, while syncCursor and enableCursorSync sync Cursor', async () => {
+  const app = await launch(['claude-sonnet-5-5']);
+  try {
+    // Write a new Claude request that only a real disk poll would discover.
+    const logPath = path.join(app.claude, 'projects', 'proj', 'sess-1.jsonl');
+    await fs.appendFile(logPath, claudeLine(2, 'claude-sonnet-5-5') + '\n');
+    const logBefore = fake.log;
+
+    // UI/budget/rate edits must NOT trigger a disk poll.
+    await fake.setSetting('timeZone', 'UTC');
+    await fake.setSetting('dashboardTheme', 'dark');
+    await fake.setSetting('budgetLimit', 25);
+    await fake.setSetting('rates', { 'claude/claude-sonnet-5-5': { input: 3, output: 15 } });
+    await sleep(250);
+    assert.equal(fake.log, logBefore, 'UI/budget/rate changes do not trigger a disk poll');
+
+    // Stage a Cursor Usage Monitor ledger and trigger agyTokenTracker.syncCursor.
+    const cursorHome = path.join(app.root, '.cursor-usage-monitor');
+    await fs.mkdir(cursorHome, { recursive: true });
+    const evTs = Date.parse(`${today}T08:00:00.000Z`);
+    await fs.writeFile(path.join(cursorHome, 'usage.json'), JSON.stringify({
+      version: 1,
+      account: 'acct-ext',
+      meta: { lastFetchAt: evTs },
+      events: [[evTs, 'composer-2.5', 400, 80, 0, 0, 0, 0, 'conv-ext']],
+      daily: {},
+    }));
+    await app.command('agyTokenTracker.syncCursor')();
+    const storeFile = path.join(app.state, 'usage-v3.json');
+    const { UsageStore } = require('../src/store') as typeof import('../src/store');
+    await app.waitFor('Cursor record synced via command', async () => Object.values((await UsageStore.load(storeFile)).data.records).some(r => r.source === 'cursor'));
+
+    // Dashboard enableCursorSync message updates Global setting and immediately syncs new Cursor events.
+    const evTs2 = Date.parse(`${today}T09:00:00.000Z`);
+    await fs.writeFile(path.join(cursorHome, 'usage.json'), JSON.stringify({
+      version: 1,
+      account: 'acct-ext',
+      meta: { lastFetchAt: evTs2 },
+      events: [
+        [evTs, 'composer-2.5', 400, 80, 0, 0, 0, 0, 'conv-ext'],
+        [evTs2, 'composer-2.5', 500, 90, 0, 0, 0, 0, 'conv-ext-2'],
+      ],
+      daily: {},
+    }));
+    app.command('agyTokenTracker.openPanel')();
+    const panel = fake.panels[0];
+    panel.send({ type: 'ready' });
+    panel.send({ type: 'enableCursorSync' });
+    await app.waitFor('cursorSyncEnabled updated globally', () => fake.updates.some(u => u.key === 'cursorSyncEnabled' && u.value === true && u.target === 1));
+    await app.waitFor('second Cursor record synced on enable', async () => Object.values((await UsageStore.load(storeFile)).data.records).filter(r => r.source === 'cursor').length === 2);
+    panel.dispose();
   } finally { await app.close(); }
 });

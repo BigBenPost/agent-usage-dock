@@ -1,5 +1,5 @@
 // NODE_TEST_CONTEXT would make the suite a subtest of the node:test run that started it.
-const ALWAYS_REMOVED = new Set(['ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'NODE_TEST_CONTEXT']);
+const ALWAYS_REMOVED = new Set(['ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME', 'NODE_TEST_CONTEXT']);
 
 /** Variables that point the code at real data or real tools. `AGY_TEST_*` are switches of the test suite itself and pass through. */
 export function isRemoved(name) {

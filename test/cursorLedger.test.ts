@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { temporaryDirectory } from './temp';
-import { cursorRecords, isCursorLedger } from '../src/cursorLedger';
+import { cursorDailyRecords, cursorRecords, isCursorLedger, parseCursorLedger } from '../src/cursorLedger';
+import { isUsageRecord } from '../src/reconcile';
 import { Pricing } from '../src/pricing';
 import { InvalidStoreError, parseStoreData, UsageStore } from '../src/store';
 import { groupModels, summarize } from '../src/summary';
@@ -118,4 +119,43 @@ test('the requests of Cursor are priced, grouped with the same model in other to
   assert.equal(opus.tokens.requests, 3);
   assert.deepEqual(month.sessions.map((s) => [s.key, s.tokens.requests]).sort(), [['claude:s1', 1], ['cursor:c1', 2]]);
   assert.deepEqual(month.recorded, ['claude', 'cursor']);
+});
+
+test('parseCursorLedger validates folded daily buckets, metadata, and UsageRecord.requests counts', () => {
+  const parsed = parseCursorLedger(ledger(
+    [event('2026-11-10T05:00:00Z', 'composer-2.5', [100, 20, 0, 0], 'c1')],
+    {
+      daily: {
+        '2025-08-15': {
+          'composer-2.5': { requests: 9, input: 9_000, output: 1_800, cacheRead: 2_000, cacheWrite: 500, chargedCents: 123, valueCents: 456 },
+        },
+        '2026-11-09': {
+          'composer-2.5': { requests: 2, input: 200, output: 40, cacheRead: 0, cacheWrite: 0 },
+        },
+      },
+      account: 'hash-123',
+    },
+  ));
+  assert.equal(parsed.account, 'hash-123');
+  assert.equal(parsed.lastFetchAt, NOW);
+  assert.equal(parsed.daily['2025-08-15']['composer-2.5'].requests, 9);
+  assert.equal(parsed.daily['2025-08-15']['composer-2.5'].cacheWrite1h, 0);
+
+  const dailyRecs = cursorDailyRecords(parsed.daily, parsed.events);
+  assert.equal(dailyRecs.length, 1, 'boundary day 2026-11-09 is excluded');
+  assert.equal(dailyRecs[0].id, 'cursor:daily:2025-08-15:composer-2.5');
+  assert.equal(dailyRecs[0].requests, 9);
+  assert.equal('session' in dailyRecs[0], false);
+  assert.equal(isUsageRecord(dailyRecs[0], dailyRecs[0].id), true);
+  assert.equal(isUsageRecord({ ...dailyRecs[0], requests: 0 }, dailyRecs[0].id), false);
+  assert.equal(isUsageRecord({ ...dailyRecs[0], requests: 1.5 }, dailyRecs[0].id), false);
+
+  for (const badDaily of [
+    'nope',
+    { '2025-13-40': { m: { requests: 1, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } },
+    { '2025-08-15': { m: { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } },
+    { '2025-08-15': { m: { requests: 1, input: -1, output: 0, cacheRead: 0, cacheWrite: 0 } } },
+  ]) {
+    assert.throws(() => parseCursorLedger(ledger([], { daily: badDaily })));
+  }
 });

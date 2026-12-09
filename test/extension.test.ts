@@ -11,7 +11,7 @@ const fake = installFakeVscode();
 const { activate } = require('../src/extension') as typeof import('../src/extension');
 
 const COMMANDS = [
-  'agyTokenTracker.refresh', 'agyTokenTracker.openPanel', 'agyTokenTracker.setBudget', 'agyTokenTracker.configureRates', 'agyTokenTracker.exportCsv', 'agyTokenTracker.exportOfflineHtml', 'agyTokenTracker.rebuildHistory',
+  'agyTokenTracker.refresh', 'agyTokenTracker.openPanel', 'agyTokenTracker.setBudget', 'agyTokenTracker.configureRates', 'agyTokenTracker.exportCsv', 'agyTokenTracker.exportOfflineHtml', 'agyTokenTracker.rebuildHistory', 'agyTokenTracker.syncCursor',
   'agyTokenMonitor.refresh', 'agyTokenMonitor.openPanel', 'agyTokenMonitor.setBudget', 'agyTokenMonitor.exportCsv', 'agyTokenMonitor.rebuildHistory',
 ];
 const BUTTONS = ['Retry', 'Open Data Folder', 'Show Log'];
@@ -36,7 +36,7 @@ interface Launched {
   close(): Promise<void>;
 }
 
-const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'];
+const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME'];
 
 /** Activates the extension against throwaway folders only: the home folder, the shared store and every log root are under one temporary directory. */
 async function launch(options: { settings?: Record<string, unknown>; prepare?: (root: string, state: string) => Promise<void>; logs?: boolean } = {}): Promise<Launched> {

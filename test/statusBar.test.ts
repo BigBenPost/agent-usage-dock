@@ -205,3 +205,15 @@ test('the hover is trusted for exactly its own two commands, draws icons and HTM
     for (const [, style] of md.value.matchAll(/<span style="([^"]*)"/g)) assert.match(style, /^color:#[0-9a-f]{6};$/i);
   }
 });
+
+test('the hover surfaces incomplete scan consistently whenever any sourceHealth entry is incomplete', () => {
+  const { bar, item } = make();
+  const s = summarize({
+    days: {},
+    sessions: {},
+    health: { root: '/store', attemptedAt: new Date().toISOString(), problems: [] },
+    sourceHealth: { cursor: { root: '/cursor/usage.json', status: 'incomplete', attemptedAt: new Date().toISOString(), problems: [] } },
+  }, new Pricing());
+  bar.update(s, cfg);
+  assert.match((item.tooltip as MarkdownString).value, /Incomplete scan/);
+});

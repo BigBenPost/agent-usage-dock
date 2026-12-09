@@ -186,6 +186,7 @@ export interface SessionRow {
 export interface SummaryInput {
   days: Record<string, DayRecord>;
   sourceHealth?: import('./store').StoreData['sourceHealth'];
+  cursorSync?: import('./store').StoreData['cursorSync'];
   health?: { root: string; attemptedAt: string; succeededAt?: string; problems: string[] };
   legacy?: { days: Record<string, DayRecord>; before: number };
   sessions?: Record<string, SessionRecord>;
@@ -199,6 +200,7 @@ export interface SummaryInput {
 export interface Summary {
   health?: SummaryInput['health'];
   sourceHealth?: SummaryInput['sourceHealth'];
+  cursorSync?: SummaryInput['cursorSync'];
   storage?: SummaryInput['storage'];
   legacyHistory?: boolean;
   month: string;
@@ -283,8 +285,14 @@ export function pinnedMonth(requested: unknown, months: readonly string[], curre
   return typeof requested === 'string' && requested !== current && months.includes(requested) ? requested : undefined;
 }
 
+/** Whether collection needs user attention across the banner, Collection status header, and status bar hover. */
+export function hasCollectionAttention(s: Pick<Summary, 'health' | 'sourceHealth'>): boolean {
+  if (s.health?.problems.length) return true;
+  return Object.values(s.sourceHealth ?? {}).some(h => !!h && (h.status === 'incomplete' || h.problems.length > 0));
+}
+
 /** Prices one UTC month: the one `now` falls in, or `selected`. */
-export function summarize({ days, sessions, firstDay, health, sourceHealth, legacy, storage, active = new Set() }: SummaryInput, pricing: Pricing, now = Date.now(), selected?: string): Summary {
+export function summarize({ days, sessions, firstDay, health, sourceHealth, cursorSync, legacy, storage, active = new Set() }: SummaryInput, pricing: Pricing, now = Date.now(), selected?: string): Summary {
   const today = new Date(now).toISOString().slice(0, 10);
   const currentMonth = today.slice(0, 7);
   const month = selected ?? currentMonth;
@@ -362,7 +370,7 @@ export function summarize({ days, sessions, firstDay, health, sourceHealth, lega
   const totalRequests = tokensBucket.requests;
 
   return {
-    health, sourceHealth, storage, legacyHistory: !!legacy && Object.keys(legacy.days).length > 0,
+    health, sourceHealth, cursorSync, storage, legacyHistory: !!legacy && Object.keys(legacy.days).length > 0,
     month,
     isCurrent,
     months: monthsWithUsage(days, currentMonth, month),

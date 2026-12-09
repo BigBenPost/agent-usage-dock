@@ -17,9 +17,9 @@ export class UsageRuntime {
   private pending = new Map<number, { resolve: (reply: RuntimeReply) => void; reject: (error: Error) => void }>();
 
   load(): Promise<RuntimeReply> { return this.request({ type: 'load' }); }
-  refresh(cfg: Config, rebuild = false): Promise<RuntimeReply> {
+  refresh(cfg: Config, rebuild = false, forceCursorSync = false): Promise<RuntimeReply> {
     // VS Code configuration objects can contain Proxy wrappers that fail worker_threads structured cloning.
-    return this.request({ type: 'refresh', cfg: JSON.parse(JSON.stringify(cfg)) as Config, rebuild });
+    return this.request({ type: 'refresh', cfg: JSON.parse(JSON.stringify(cfg)) as Config, rebuild, forceCursorSync });
   }
 
   private request(message: object): Promise<RuntimeReply> {

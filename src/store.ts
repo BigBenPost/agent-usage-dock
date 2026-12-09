@@ -3,11 +3,21 @@ import * as path from 'path';
 import { archiveDir, backupDir, currentArchiveFile, dailyBackup, loadArchive, saveArchive } from './backup';
 import { acquireFileLock } from './fileLock';
 import { Fence, fileStamp, publishPrivateFile, sweepOncePerProcess, tightenOwnedPath } from './privateFiles';
-import { aggregate, canonicalRecords, isUsageRecord, joinBaseline, LegacyBaseline, mergeLegacy, preferredRecord, pruneCoveredLegacy, sameAccounting, splitBaseline, usageRecordProblem } from './reconcile';
-import { cursorRecords, CursorMatcher, isCursorLedger } from './cursorLedger';
-import { isByModel, isDay, isDays, isLegacy, isSessionTotal, isSessionTotals } from './validation';
+import { aggregate, canonicalRecords, isUsageRecord, joinBaseline, LegacyBaseline, mergeLegacy, preferredRecord, pruneCoveredLegacy, sameAccounting, sameRecord, splitBaseline, usageRecordProblem } from './reconcile';
+import { cursorDailyRecords, CursorMatcher, isCursorDailyId, isCursorLedger, parseCursorLedger, shiftDay } from './cursorLedger';
+import { isByModel, isDay, isDays, isLegacy, isSessionTotal, isSessionTotals, isTime } from './validation';
 import { FileState, safeModel } from './collectors/lines';
 import { DayRecord, SessionRecord, Source, UsageRecord } from './types';
+
+export interface CursorSyncState {
+  lastSyncedAt?: string;
+  lastCheckedAt?: string;
+  monitorLastFetchAt?: number;
+  account?: string;
+  previousAccount?: string;
+  accountChangedAt?: string;
+  updatesAvailable?: boolean;
+}
 
 export interface StoreData {
   version: 3;
@@ -18,6 +28,7 @@ export interface StoreData {
   hiddenSessions?: string[];
   health?: { root: string; attemptedAt: string; succeededAt?: string; problems: string[] };
   sourceHealth?: Partial<Record<Source, { root: string; status: 'disabled' | 'not-found' | 'ok' | 'incomplete'; attemptedAt: string; succeededAt?: string; problems: string[] }>>;
+  cursorSync?: CursorSyncState;
   codexProblems?: string[];
   firstDay?: string;
   days: Record<string, DayRecord>;
@@ -41,6 +52,14 @@ const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
 const isStamp = (v: unknown): boolean => typeof v === 'string' && Number.isFinite(Date.parse(v));
 const isHealth = (v: unknown): boolean => isRecord(v) && typeof v.root === 'string' && isStamp(v.attemptedAt) && (v.succeededAt === undefined || isStamp(v.succeededAt))
   && Array.isArray(v.problems) && v.problems.every(p => typeof p === 'string');
+const isCursorSync = (v: unknown): boolean => isRecord(v)
+  && (v.lastSyncedAt === undefined || isStamp(v.lastSyncedAt))
+  && (v.lastCheckedAt === undefined || isStamp(v.lastCheckedAt))
+  && (v.monitorLastFetchAt === undefined || isTime(v.monitorLastFetchAt))
+  && (v.account === undefined || typeof v.account === 'string')
+  && (v.previousAccount === undefined || typeof v.previousAccount === 'string')
+  && (v.accountChangedAt === undefined || isStamp(v.accountChangedAt))
+  && (v.updatesAvailable === undefined || typeof v.updatesAvailable === 'boolean');
 const everyValue = (v: unknown, ok: (x: unknown) => boolean): boolean => isRecord(v) && Object.values(v).every(ok);
 
 // Each part of the file, and how to tell it holds what the code indexes into. JSON.stringify drops properties of an array, so `days: []` would swallow usage.
@@ -62,8 +81,11 @@ export function parseStoreData(text: string, file: string): StoreData {
   }
   if (!isRecord(data)) throw new InvalidStoreError(file, 'does not hold a usage store');
   if (isCursorLedger(data)) {
-    try { data = { version: 3, records: Object.fromEntries(cursorRecords(data).map((rec) => [rec.id, rec])), days: {}, files: {} }; }
-    catch (err) { throw new InvalidStoreError(file, `not a usage ledger of Cursor: ${(err as Error).message}`); }
+    try {
+      const parsed = parseCursorLedger(data);
+      const records = [...parsed.events, ...cursorDailyRecords(parsed.daily, parsed.events)];
+      data = { version: 3, records: Object.fromEntries(records.map((rec) => [rec.id, rec])), days: {}, files: {} };
+    } catch (err) { throw new InvalidStoreError(file, `not a usage ledger of Cursor: ${(err as Error).message}`); }
   }
   if (!isRecord(data)) throw new InvalidStoreError(file, 'does not hold a usage store');
   if (data.version !== undefined && data.version !== 1 && data.version !== 2 && data.version !== 3) throw new Error(file + ': unsupported store version ' + data.version);
@@ -72,6 +94,7 @@ export function parseStoreData(text: string, file: string): StoreData {
   }
   // The last scan's report is not accounting: one that cannot be read is dropped and the next scan writes a new one.
   if (data.health !== undefined && !isHealth(data.health)) delete data.health;
+  if (data.cursorSync !== undefined && !isCursorSync(data.cursorSync)) delete data.cursorSync;
   if (data.version === 2 || data.version === 3) {
     if (!isRecord(data.records)) throw new InvalidStoreError(file, 'missing request ledger');
     for (const [id, rec] of Object.entries(data.records)) {
@@ -112,9 +135,29 @@ export function parseStoreData(text: string, file: string): StoreData {
 export function mergeData(base: StoreData, other: StoreData): StoreData {
   const out = emptyData();
   out.records = { ...base.records };
+  const heldCursorEventDays = new Set<string>();
+  for (const rec of Object.values(base.records)) {
+    if (rec.source === 'cursor' && !isCursorDailyId(rec.id)) heldCursorEventDays.add(rec.day);
+  }
+  const incomingValues = Object.values(other.records ?? {});
+  let earliestOtherCursorEventDay: string | undefined;
+  for (const rec of incomingValues) {
+    if (rec.source === 'cursor' && !isCursorDailyId(rec.id)) {
+      if (earliestOtherCursorEventDay === undefined || rec.day < earliestOtherCursorEventDay) earliestOtherCursorEventDay = rec.day;
+    }
+  }
+  const cursorDailyCutoff = earliestOtherCursorEventDay ? shiftDay(earliestOtherCursorEventDay, -1) : undefined;
   const cursor = new CursorMatcher(out.records);
   // Attribute known sessions before anonymous copies can consume their matching slots.
-  for (const rec of Object.values(other.records ?? {}).sort((a, b) => Number(!a.session) - Number(!b.session))) {
+  for (const rec of incomingValues.sort((a, b) => Number(!a.session) - Number(!b.session))) {
+    if (rec.source === 'cursor' && isCursorDailyId(rec.id)) {
+      if (heldCursorEventDays.has(rec.day)) continue;
+      if (cursorDailyCutoff !== undefined) {
+        if (!(rec.day < cursorDailyCutoff)) continue;
+      } else if (heldCursorEventDays.has(shiftDay(rec.day, -1)) || heldCursorEventDays.has(shiftDay(rec.day, 1))) {
+        continue;
+      }
+    }
     const id = rec.source === 'cursor' ? cursor.slot(rec) : rec.id;
     const placed = id === rec.id ? rec : { ...rec, id };
     out.records[id] = out.records[id] ? preferredRecord(out.records[id], placed) : placed;
@@ -126,6 +169,7 @@ export function mergeData(base: StoreData, other: StoreData): StoreData {
   out.files = { ...(base.files ?? {}) };
   if (base.health) out.health = base.health;
   if (base.sourceHealth) out.sourceHealth = base.sourceHealth;
+  if (base.cursorSync) out.cursorSync = base.cursorSync;
   const hidden = [...new Set([...(base.hiddenSessions ?? []), ...(other.hiddenSessions ?? [])])];
   if (hidden.length) out.hiddenSessions = hidden;
   Object.assign(out, aggregate(out.records, out.legacy, out.hiddenSessions, true));
@@ -340,7 +384,7 @@ export class UsageStore {
     for (const rec of archivedRecords) {
       const prior = this.data.records[rec.id];
       if (!prior) { this.data.records[rec.id] = rec; changed = true; continue; }
-      const next = JSON.stringify(prior) === JSON.stringify(rec) ? prior : preferredRecord(prior, rec);
+      const next = sameRecord(prior, rec) ? prior : preferredRecord(prior, rec);
       if (next !== prior) {
         if (!sameAccounting(next, prior)) changed = true;
         this.data.records[rec.id] = next;

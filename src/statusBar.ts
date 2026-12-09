@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { LEVEL_BAR_ICONS, LEVEL_RING_ICONS, STATUS_BAR_ICON } from './brand';
 import { Config, LevelIndicator } from './config';
 import { budgetLevel, levelBar, statusBarLabel, statusBarText } from './statusText';
-import { Summary } from './summary';
+import { hasCollectionAttention, Summary } from './summary';
 import { TOOLTIP_COMMANDS, tooltipMarkdown } from './tooltip';
 
 const OPEN_DASHBOARD = 'agyTokenTracker.openPanel';
@@ -41,7 +41,7 @@ export class UsageStatusBar implements vscode.Disposable {
     // The chart in the tooltip is an image, so its text colours follow the editor theme; extension.ts re-renders when the theme changes.
     const kind = vscode.window.activeColorTheme.kind;
     const dark = kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast;
-    const health = s.health?.problems.length ? '\n\n**Incomplete scan** — open the dashboard for collection errors.' : '';
+    const health = hasCollectionAttention(s) ? '\n\n**Incomplete scan** — open the dashboard for collection errors.' : '';
     const markdown = tooltipMarkdown(s, cfg, { dark, chart: cfg.tooltipChart }) + health;
     if (markdown === this.lastTooltip) return;
     this.lastTooltip = markdown;

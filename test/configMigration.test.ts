@@ -20,9 +20,18 @@ test('machine-local settings ignore workspace paths and dashboard edits target e
   workspace.timeZone = 'UTC';
   workspace.codexHome = '/workspace-value';
   current.codexHome = '/machine-value';
+  workspace.cursorSyncEnabled = true;
+  workspace.cursorMonitorHome = '/workspace-cursor';
+  workspace.cursorSyncIntervalHours = 1;
   assert.equal(readConfig().codexHome, '/machine-value');
   assert.equal(readConfig().timeZone, 'UTC');
+  assert.equal(readConfig().cursorSyncEnabled, false);
+  assert.equal(readConfig().cursorMonitorHome, '');
+  assert.equal(readConfig().cursorSyncIntervalHours, 24);
   const config = configuration('agyTokenTracker') as never;
   assert.equal(settingTarget(config, 'timeZone'), 2);
   assert.equal(settingTarget(config, 'codexHome'), 1);
+  assert.equal(settingTarget(config, 'cursorSyncEnabled'), 1);
+  assert.equal(settingTarget(config, 'cursorSyncIntervalHours'), 1);
+  assert.equal(settingTarget(config, 'cursorMonitorHome'), 1);
 });

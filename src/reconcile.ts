@@ -1,5 +1,5 @@
 import { accountingKey } from './projection';
-import { DayRecord, emptyBucket, SessionRecord, SOURCES, Source, TOKEN_KEYS, TokenBucket, UsageRecord } from './types';
+import { DayRecord, emptyBucket, SessionRecord, SOURCES, Source, TOKEN_KEYS, TokenBucket, Tokens, UsageRecord } from './types';
 import { compareCodeUnits, isCount, isDay, isLegacy, isObject, isTime, safeKey } from './validation';
 import { isSafeSessionId } from './sessionId';
 import { codexAliases } from './collectors/codex';
@@ -27,7 +27,7 @@ function preferredMetadata(a: UsageRecord, b: UsageRecord): UsageRecord | undefi
 function preferredFacts(a: UsageRecord, b: UsageRecord): UsageRecord {
   const rank = (r: UsageRecord) => [r.evidence?.kind === 'database' ? 2 : r.evidence?.kind === 'transcript' ? 1 : 0,
     r.evidence?.revision ?? 0, r.evidence?.parserVersion ?? 0, r.tokens.output, r.tokens.input, r.tokens.cacheRead, r.tokens.cacheWrite, r.tokens.cacheWrite1h,
-    r.model === 'unknown-model' ? 0 : 1];
+    r.requests ?? 1, r.model === 'unknown-model' ? 0 : 1];
   const ar = rank(a), br = rank(b);
   const difference = ar.findIndex((value, index) => value !== br[index]);
   const winner = difference >= 0 ? (ar[difference] > br[difference] ? a : b) : (JSON.stringify(a) >= JSON.stringify(b) ? a : b);
@@ -70,9 +70,42 @@ function precedes(a: UsageRecord, b: UsageRecord): boolean {
   return (timestamp(a) - timestamp(b) || optional(a.session, b.session) || optional(a.project, b.project)) < 0;
 }
 
+function sameTokens(a: Tokens, b: Tokens): boolean {
+  return a === b || (
+    a.input === b.input &&
+    a.cacheRead === b.cacheRead &&
+    a.cacheWrite === b.cacheWrite &&
+    a.cacheWrite1h === b.cacheWrite1h &&
+    a.output === b.output
+  );
+}
+
+/** Exact equality for a usage record, avoiding JSON serialization except when evidence is present. */
+export function sameRecord(a: UsageRecord, b: UsageRecord): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id || a.source !== b.source || a.provider !== b.provider ||
+    a.day !== b.day || a.model !== b.model || a.requests !== b.requests ||
+    a.ts !== b.ts || a.session !== b.session || a.title !== b.title || a.project !== b.project ||
+    !sameTokens(a.tokens, b.tokens)
+  ) return false;
+  if (a.evidence === b.evidence) return true;
+  if (!a.evidence || !b.evidence) return false;
+  return JSON.stringify(ordered(a.evidence)) === JSON.stringify(ordered(b.evidence));
+}
+
 /** Equal accounting facts: identical except for the revision, which only says when the source was last read. */
 export function sameAccounting(a: UsageRecord, b: UsageRecord): boolean {
-  return a === b || JSON.stringify(ordered(a, 'revision')) === JSON.stringify(ordered(b, 'revision'));
+  if (a === b) return true;
+  if (
+    a.id !== b.id || a.source !== b.source || a.provider !== b.provider ||
+    a.day !== b.day || a.model !== b.model || a.requests !== b.requests ||
+    a.ts !== b.ts || a.session !== b.session || a.title !== b.title || a.project !== b.project ||
+    !sameTokens(a.tokens, b.tokens)
+  ) return false;
+  if (a.evidence === b.evidence) return true;
+  if (!a.evidence || !b.evidence) return false;
+  return JSON.stringify(ordered(a.evidence, 'revision')) === JSON.stringify(ordered(b.evidence, 'revision'));
 }
 
 /**
@@ -199,7 +232,7 @@ export function joinBaseline(legacy: LegacyBaseline | undefined, apart: Record<s
 /** Takes one request out of the totals an older store counted, the same model first: what the logs still hold is not counted twice. */
 function consume(models: Record<string, TokenBucket>, rec: UsageRecord): void {
   const keys = Object.keys(models).sort((a, b) => Number(b === rec.model) - Number(a === rec.model) || compareCodeUnits(a, b));
-  const pending = { requests: 1, ...rec.tokens };
+  const pending = { requests: rec.requests ?? 1, ...rec.tokens };
   for (const key of keys) {
     const old = models[key];
     for (const k of COUNTERS) {
@@ -253,8 +286,9 @@ export function aggregate(records: Record<string, UsageRecord>, legacy?: LegacyB
   const remainingSessions: Record<string, SessionRecord> = structuredClone(legacy?.sessions ?? {});
   for (const rec of Object.values(canonical ? records : canonicalRecords(records)).sort((a, b) => compareCodeUnits(a.id, b.id))) {
     const key = accountingKey(rec);
+    const requests = rec.requests ?? 1;
     const bucket = (((days[rec.day] ??= {})[rec.source] ??= {})[key] ??= emptyBucket());
-    addAccounting(bucket, { requests: 1, ...rec.tokens });
+    addAccounting(bucket, { requests, ...rec.tokens });
     const ts = rec.ts ?? Date.parse(`${rec.day}T00:00:00Z`);
     if (legacy && ts <= legacy.before) consume(remaining[rec.day]?.[rec.source] ?? {}, rec);
     const sessionKey = `${rec.source}:${rec.session}`;
@@ -272,7 +306,7 @@ export function aggregate(records: Record<string, UsageRecord>, legacy?: LegacyB
     if (rec.title && ts >= at.title) { s.title = rec.title; at.title = ts; }
     if (rec.project && ts >= at.project) { s.project = rec.project; at.project = ts; }
     const sb = ((s.days[rec.day] ??= {})[key] ??= emptyBucket());
-    addAccounting(sb, { requests: 1, ...rec.tokens });
+    addAccounting(sb, { requests, ...rec.tokens });
   }
   for (const [day, sources] of Object.entries(remaining)) for (const [source, models] of Object.entries(sources)) {
     for (const [model, value] of Object.entries(models ?? {})) {
@@ -314,6 +348,7 @@ export function usageRecordProblem(value: unknown, id: string): string | undefin
   if (!SOURCES.includes(r.source)) return 'unknown source';
   if (typeof r.day !== 'string' || !isDay(r.day)) return 'invalid day';
   if (typeof r.model !== 'string' || !r.model || !safeKey(r.model)) return 'invalid model';
+  if (r.requests !== undefined && (!Number.isSafeInteger(r.requests) || r.requests < 1)) return 'invalid request count';
   if (!r.tokens) return 'missing token counts';
   if (!TOKEN_KEYS.every(k => Number.isSafeInteger(r.tokens[k]) && r.tokens[k] >= 0)) return 'token counts must be non-negative integers';
   if (r.ts !== undefined && !isTime(r.ts)) return 'invalid timestamp';

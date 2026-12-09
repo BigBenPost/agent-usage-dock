@@ -25,6 +25,14 @@ const OPEN_DATA_FOLDER = 'Open Data Folder';
 const SHOW_LOG = 'Show Log';
 declare const __DOCK_BUNDLE_VERSION__: string | undefined;
 
+const collectionConfigKey = (c: Config): string => JSON.stringify([
+  c.antigravityEnabled, c.antigravityHome,
+  c.dshEnabled, c.dshHome,
+  c.claudeEnabled, c.claudeHome,
+  c.codexEnabled, c.codexHome,
+  c.cursorSyncEnabled, c.cursorSyncIntervalHours, c.cursorMonitorHome,
+]);
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const log = vscode.window.createOutputChannel('agent-usage-dock');
   const statusBar = new UsageStatusBar();
@@ -39,6 +47,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let viewMonth: string | undefined;
   let inFlight: Promise<void> | undefined;
   let rerun = false;
+  let rerunForceCursor = false;
   let timer: NodeJS.Timeout | undefined;
   let armedSeconds: number | undefined;
   let loading: Promise<void> | undefined;
@@ -116,12 +125,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return (warning = shown);
   };
 
-  const runPoll = async (rebuild = false): Promise<void> => {
+  const runPoll = async (rebuild = false, forceCursorSync = false): Promise<void> => {
     const current = await ensureStore();
     if (!current) return;
     const started = Date.now();
     try {
-      const reply = await runtime.refresh(cfg, rebuild);
+      const reply = await runtime.refresh(cfg, rebuild, forceCursorSync);
       current.data = reply.data;
       const { changed, files, problems, backup } = reply.result!;
       if (reply.pruneError) log.appendLine(`${stamp()} could not forget logs that are gone: ${reply.pruneError}`);
@@ -234,21 +243,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
     setTimeZone,
     configureRates,
+    syncCursor: () => syncCursorNow(),
+    enableCursorSync: () => enableCursorSync(),
   };
 
   /** One poll at a time. A settings change that arrives mid-poll sets `rerun`, so the changed settings are read once more afterwards. */
-  const start = (rebuild = false): Promise<void> => (inFlight = (async () => {
+  const start = (rebuild = false, forceCursorSync = false): Promise<void> => (inFlight = (async () => {
     try {
-      await runPoll(rebuild);
+      await runPoll(rebuild, forceCursorSync);
       while (rerun) {
+        const forceCursor = rerunForceCursor;
         rerun = false;
-        await runPoll();
+        rerunForceCursor = false;
+        await runPoll(false, forceCursor);
       }
     } finally {
       inFlight = undefined;
     }
   })());
   const poll = (): Promise<void> => inFlight ?? start();
+  const syncCursorNow = (): Promise<void> => {
+    if (inFlight) {
+      rerun = true;
+      rerunForceCursor = true;
+      return inFlight;
+    }
+    return start(false, true);
+  };
+  const enableCursorSync = async (): Promise<void> => {
+    const wasEnabled = cfg.cursorSyncEnabled === true;
+    const config = vscode.workspace.getConfiguration(SECTION);
+    await config.update('cursorSyncEnabled', true, vscode.ConfigurationTarget.Global);
+    if (wasEnabled) await syncCursorNow();
+  };
 
   const schedule = (): void => {
     if (timer) clearInterval(timer);
@@ -309,8 +336,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           const controller = new AbortController();
           const abortAll = () => controller.abort();
           const sub = token.onCancellationRequested(abortAll);
-          const onExtDispose = cancellation.signal.addEventListener('abort', abortAll);
-          void onExtDispose;
+          cancellation.signal.addEventListener('abort', abortAll);
+          if (cancellation.signal.aborted) abortAll();
           try {
             progress.report({ message: 'Refreshing local usage…' });
             await poll();
@@ -320,7 +347,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             const resolvedTheme = themeKind === vscode.ColorThemeKind.Dark || themeKind === vscode.ColorThemeKind.HighContrast ? 'dark' : 'light';
             const pluginVersion = typeof __DOCK_BUNDLE_VERSION__ === 'string'
               ? __DOCK_BUNDLE_VERSION__
-              : (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '1.3.2';
+              : (context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '1.4.0';
 
             let lastPct = 0;
             const snapshot = await buildOfflineSnapshot(current.data, cfg, {
@@ -376,6 +403,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   command('agyTokenTracker.exportCsv', exportCsv);
   command('agyTokenTracker.exportOfflineHtml', exportOfflineHtml);
   command('agyTokenTracker.rebuildHistory', rebuildHistory);
+  command('agyTokenTracker.syncCursor', syncCursorNow);
   // Backward-compatible aliases
   command('agyTokenMonitor.refresh', () => poll());
   command('agyTokenMonitor.openPanel', openPanel);
@@ -387,12 +415,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.onDidChangeActiveColorTheme(() => render()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION) && !e.affectsConfiguration('agyTokenMonitor')) return;
+      const prev = cfg;
       cfg = readConfig();
       pricing = new Pricing(cfg.rates, cfg.correctionFactor);
       if (cfg.pollIntervalSeconds !== armedSeconds) schedule();
       render();
-      if (inFlight) rerun = true;
-      else void poll();
+      const justEnabledCursor = !prev.cursorSyncEnabled && cfg.cursorSyncEnabled === true;
+      if (justEnabledCursor) {
+        if (inFlight) { rerun = true; rerunForceCursor = true; }
+        else void start(false, true);
+      } else if (collectionConfigKey(prev) !== collectionConfigKey(cfg)) {
+        if (inFlight) rerun = true;
+        else void poll();
+      }
     }),
   );
 

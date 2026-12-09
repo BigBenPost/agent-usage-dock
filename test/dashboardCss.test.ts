@@ -41,6 +41,7 @@ function variants(): { bodies: string[]; details: string[] } {
     claude: { root: '/c', status: 'ok' as const, attemptedAt: attempted, succeededAt: attempted, problems: [] },
     codex: { root: '/d', status: 'not-found' as const, attemptedAt: attempted, problems: [] },
     dsh: { root: '/e', status: 'disabled' as const, attemptedAt: attempted, problems: [] },
+    cursor: { root: '/cursor/usage.json', status: 'disabled' as const, attemptedAt: attempted, problems: [] },
   };
   const bodies: string[] = [];
   const pricing = new Pricing(rates);

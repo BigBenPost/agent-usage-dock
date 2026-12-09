@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0 — 2026-12-09
+
+- Add opt-in read-only sync from `cursor-usage-monitor`'s ledger (`~/.cursor-usage-monitor/usage.json`) via machine-scoped settings (`cursorSyncEnabled`, default `false`; `cursorSyncIntervalHours`, default `24`, range `0`–`168`; `cursorMonitorHome`), command **Sync Cursor Usage Now** (`agyTokenTracker.syncCursor`), and CLI `flush --source cursor` / `--cursor-monitor-home`.
+- Support optional `requests` counts on `UsageRecord` to safely backfill folded Cursor `daily` buckets with a UTC/local double-count boundary guard, preserving exact request counts and list-rate pricing without triggering the legacy aggregate banner.
+- Surface Cursor follower health states (**Sync off** / **Imported**, **Following**, **No ledger yet**, **Incomplete**), update availability hints, account-change notices, and interactive sync controls in Collection status (omitted in offline HTML snapshots while preserving `cursorSync` metadata and strict CSP).
+- Skip unnecessary disk scans on UI, timezone, theme, budget, or rate-only configuration changes; re-run stale file-cursor pruning whenever configured `*Home` roots change.
+- Unify collection-attention detection across the dashboard top banner, Collection status header, and status bar hover; add field-by-field fast-path equality for `sameAccounting()` and archive restoration; harden empty-results rejection attribution and offline export cancellation handling.
+
 ## 1.3.2 — 2026-12-07
 
 - Prune fully covered legacy groups before merging reconciliation baselines.

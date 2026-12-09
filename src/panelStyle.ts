@@ -295,6 +295,8 @@ export const STYLE = `
   .health-flag { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
   .health-note { margin: 12px 0 0; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
   .health-note code { font-size: 11px; }
+  .health-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+  .health-actions .linkbtn { margin-top: 0; }
   .hero-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px 24px; margin: 12px 0 24px; }
   .hero-row .hero-figure { margin: 0; }
   .hero-left { display: grid; justify-items: start; gap: 14px; flex: 1 1 230px; min-width: 0; }

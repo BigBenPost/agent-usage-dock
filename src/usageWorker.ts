@@ -1,6 +1,6 @@
 import { parentPort } from 'worker_threads';
 import type { Config } from './config';
-import { claudeHome, codexHome, dataPaths, dshHome, initializeUsageStore, sharedStoreFile } from './paths';
+import { claudeHome, codexHome, cursorMonitorHome, dataPaths, dshHome, initializeUsageStore, sharedStoreFile } from './paths';
 import { refreshUsage } from './scan';
 import type { UsageStore } from './store';
 import type { RuntimeReply } from './usageRuntime';
@@ -8,10 +8,10 @@ import type { RuntimeReply } from './usageRuntime';
 const port = parentPort!;
 const cancellation = new AbortController();
 let store: UsageStore | undefined;
-let pruned = false;
+let lastPrunedRoots = '';
 let queue = Promise.resolve();
 
-port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: boolean }) => {
+port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: boolean; forceCursorSync?: boolean }) => {
   if (message.type === 'dispose') {
     cancellation.abort();
     void queue.finally(() => port.close());
@@ -26,10 +26,11 @@ port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: b
       if (message.type === 'refresh') {
         const cfg = message.cfg;
         reply.result = await refreshUsage(store, sharedStoreFile(), cfg.antigravityHome, message.rebuild,
-          { ...cfg, source: 'all', signal: cancellation.signal });
-        if (!pruned) {
-          const roots = [dataPaths(cfg.antigravityHome).home, dshHome(cfg.dshHome), claudeHome(cfg.claudeHome), codexHome(cfg.codexHome)];
-          try { await store.transaction(() => store!.pruneFiles(roots), true); pruned = true; }
+          { ...cfg, source: 'all', forceCursorSync: Boolean(message.forceCursorSync), signal: cancellation.signal });
+        const roots = [dataPaths(cfg.antigravityHome).home, dshHome(cfg.dshHome), claudeHome(cfg.claudeHome), codexHome(cfg.codexHome), cursorMonitorHome(cfg.cursorMonitorHome)];
+        const rootsKey = JSON.stringify(roots);
+        if (rootsKey !== lastPrunedRoots) {
+          try { await store.transaction(() => store!.pruneFiles(roots), true); lastPrunedRoots = rootsKey; }
           catch (error) { reply.pruneError = String(error); }
         }
       }

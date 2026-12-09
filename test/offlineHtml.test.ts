@@ -195,7 +195,15 @@ test('buildOfflineSnapshot and renderOfflineHtml preserve multi-month, legacy, r
       firstDay: '2026-09-05',
       legacy,
       health: { root: '/store', attemptedAt: new Date(NOW).toISOString(), succeededAt: new Date(NOW).toISOString(), problems: ['partial read'] },
-      sourceHealth: { claude: { root: claudeDir, status: 'incomplete', attemptedAt: new Date(NOW).toISOString(), problems: ['partial read'] } },
+      sourceHealth: {
+        claude: { root: claudeDir, status: 'incomplete', attemptedAt: new Date(NOW).toISOString(), problems: ['partial read'] },
+        cursor: { root: path.join(root, '.cursor-usage-monitor', 'usage.json'), status: 'ok', attemptedAt: new Date(NOW).toISOString(), succeededAt: new Date(NOW).toISOString(), problems: [] },
+      },
+      cursorSync: {
+        lastSyncedAt: new Date(NOW).toISOString(),
+        monitorLastFetchAt: NOW - 60_000,
+        account: 'acct-snap',
+      },
       files: { [path.join(projDir, 'cross.jsonl')]: { size: 10, offset: 10, mtimeMs: NOW - 10_000, source: 'claude', session: 'cross' } },
     },
     cfg,
@@ -208,18 +216,22 @@ test('buildOfflineSnapshot and renderOfflineHtml preserve multi-month, legacy, r
   assert.equal(snapshot.config.dashboardTheme, 'dark');
   assert.equal(snapshot.config.correctionFactor, 1.5);
   assert.ok(snapshot.data.active.includes('claude:cross'));
+  assert.equal(snapshot.data.cursorSync?.account, 'acct-snap');
   assert.ok(snapshot.sessionInfos['claude:cross']?.firstPrompt?.includes('</script>'));
 
   const html = renderOfflineHtml(snapshot, getOfflineBundle());
   assert.match(html, /<body class="theme-dark">/);
   assert.match(html, /Offline snapshot · exported 2026-11-22 12:00 UTC/);
   assert.match(html, /Incomplete scan: some usage may be missing/);
+  assert.match(html, /Following Cursor Usage Monitor/);
   assert.doesNotMatch(html, /<\/script><script>window\.xss=1/);
 
   // Verify CSP hash matches the exact inline executable script.
   const { document } = parseHTML(html);
   assert.equal(document.querySelector('[data-action="configure-rates"]'), null);
   assert.equal(document.querySelector('[data-action="open-log"]'), null);
+  assert.equal(document.querySelector('[data-action="sync-cursor"]'), null);
+  assert.equal(document.querySelector('[data-action="enable-cursor-sync"]'), null);
   const csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
   const execScript = [...document.querySelectorAll('script')].find((s) => !s.hasAttribute('type'))?.textContent ?? '';
   const hash = createHash('sha256').update(execScript).digest('base64');

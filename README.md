@@ -17,7 +17,7 @@ A VS Code and Antigravity extension, with a CLI companion, for tracking local to
 
 </div>
 
-- **Local & unified**: Reads logs from **Antigravity**, **DSH**, **Claude Code**, and **Codex**, and imports **Cursor** ledgers into one shared store (`~/.agy-token-tracker`).
+- **Local & unified**: Reads logs from **Antigravity**, **DSH**, **Claude Code**, and **Codex**, and optionally follows or imports **Cursor** ledgers from `cursor-usage-monitor` into one shared store (`~/.agy-token-tracker`).
 - **Status bar & dashboard**: Live today/month totals, optional token or cost budgets with warning/critical indicators, hover chart, daily bars, model breakdown, session inspector, and CSV export.
 - **Private by design**: Zero network requests, zero telemetry, no credentials or chat prompts in the accounting ledger. Explicit offline HTML exports include first-prompt summaries. Accounting days and billing months use UTC; session views support `UTC` or `SGT`.
 
@@ -57,9 +57,10 @@ Each source resolves its root from `agyTokenTracker.*` settings first, then its 
 | **DSH** | `sessions/**/session.v4.jsonl.zstd` | `dshHome` | `DSH_HOME` | `~/.dsh` |
 | **Claude Code** | `projects/**/*.jsonl` | `claudeHome` | `CLAUDE_CONFIG_DIR` | `~/.claude` |
 | **Codex** | `sessions/**/*.jsonl`, `archived_sessions/**/*.jsonl` | `codexHome` | `CODEX_HOME` | `~/.codex` |
+| **Cursor** *(opt-in)* | `usage.json` *(read-only follower of `cursor-usage-monitor`)* | `cursorMonitorHome` | `CURSOR_USAGE_MONITOR_HOME` | `~/.cursor-usage-monitor` |
 
-- **Cursor**: Cursor stores no local usage logs. Import snapshots from `cursor-usage-monitor` via the CLI (`import ~/.cursor-usage-monitor/usage.json`). Model effort/thinking suffixes are normalized for display and pricing while preserving raw names in the ledger.
-- **Health states**: Sources report **Ready**, **Incomplete** (partial read or skipped lines; prior usage retained), **Not installed** (missing default root), or **Disabled** (switched off via `*Enabled`, retaining existing history). Explicit custom paths that do not exist report **Incomplete**.
+- **Cursor**: Cursor stores no local usage logs. Enable opt-in periodic sync (`agyTokenTracker.cursorSyncEnabled`, default `false`, 24h cadence) or run **Sync Cursor Usage Now** / CLI `flush --source cursor` / `import ~/.cursor-usage-monitor/usage.json` to follow `cursor-usage-monitor`'s ledger read-only. Sync is additive-only (never deletes existing Cursor history), keeps list-rate pricing (ignoring Cursor billed cents), safely backfills folded `daily` buckets with a UTC/local boundary guard, and normalizes model effort/thinking suffixes while preserving raw names in the ledger.
+- **Health states**: Scanned sources report **Ready**, **Incomplete** (partial read or skipped lines; prior usage retained), **Not installed** (missing default root), or **Disabled** (switched off via `*Enabled`, retaining existing history). Cursor reports **Sync off** / **Imported** (opt-in sync disabled), **Following** (sync enabled and healthy), **No ledger yet** (missing `usage.json`), or **Incomplete** (unreadable, malformed, or >128 MiB ledger; prior usage retained). Explicit custom paths for scanned sources that do not exist report **Incomplete**.
 - **DSH links**: Symlinked folders and logs are followed only within the real `sessions/` root and collected once. Links outside that root, dangling links, loops and permission failures report **Incomplete** and make CLI `flush` exit `1`. Discovery always selects the highest log generation, including through aliases.
 
 ## Commands & Settings
@@ -75,6 +76,7 @@ Open the Command Palette (`agent-usage-dock:`):
   - Includes all retained historical months, sessions, collection status, custom rates, budgets, `correctionFactor`, and session metadata/first-prompt summaries.
   - Static point-in-time snapshot (not encrypted): re-export after new usage; viewing on another device does not merge usage across machines; store privately. Some mobile file previewers disable JavaScript—open in a standard browser instead.
 - **Rebuild History** — Back up the ledger, rescan logs on disk, and merge with the durable archive.
+- **Sync Cursor Usage Now** — Force an immediate additive sync from `cursor-usage-monitor`'s `usage.json`, even when periodic sync is disabled or throttled.
 
 ### Configuration (`agyTokenTracker.*`)
 
@@ -84,6 +86,9 @@ Collection roots and `*Enabled` switches are machine-scoped (user settings only)
 |---|---|---|
 | `antigravityEnabled`, `dshEnabled`, `claudeEnabled`, `codexEnabled` | `true` | Enable or pause each collector without deleting stored history |
 | `antigravityHome`, `dshHome`, `claudeHome`, `codexHome` | `""` | Custom root directory for each tool |
+| `cursorSyncEnabled` | `false` | Opt-in periodic read-only sync from `cursor-usage-monitor`'s `usage.json` |
+| `cursorSyncIntervalHours` | `24` | Minimum hours between automatic Cursor syncs (`0`–`168`; `0` checks on every refresh) |
+| `cursorMonitorHome` | `""` | Custom `cursor-usage-monitor` directory containing `usage.json` |
 | `budgetMode` | `"tokens"` | Monthly budget metric: `"tokens"` or `"cost"` |
 | `tokenBudgetLimit` / `budgetLimit` | `0` | Monthly cap in millions of tokens / USD (`0` disables) |
 | `warningThreshold` / `criticalThreshold` | `0.75` / `0.9` | Budget fractions (`0`–`1`) for amber and red status indicators |
@@ -101,14 +106,15 @@ Collection roots and `*Enabled` switches are machine-scoped (user settings only)
 The extension installs `cli.js` (and `dshWorker-<version>.js`) into `~/.agy-token-tracker` (overridable via `AGY_TOKEN_TRACKER_HOME`). The CLI reads flags and environment variables rather than editor settings.
 
 ```sh
-node ~/.agy-token-tracker/cli.js flush [--source antigravity|dsh|claude|codex|all] \
-                                       [--home PATH] [--dsh-home PATH] [--claude-home PATH] [--codex-home PATH]
+node ~/.agy-token-tracker/cli.js flush [--source antigravity|dsh|claude|codex|cursor|all] \
+                                       [--home PATH] [--dsh-home PATH] [--claude-home PATH] [--codex-home PATH] \
+                                       [--cursor-monitor-home PATH]
 node ~/.agy-token-tracker/cli.js import <path-to-store.json>
 node ~/.agy-token-tracker/cli.js --help
 ```
 
-- `flush` strictly validates complete records (default `--source antigravity`) and exits `1` on any unreadable line, incomplete collection, or lock timeout—making it safe to gate log cleanup scripts (such as `clear-ai-history`).
-- `import` merges another v1–v3 ledger or `cursor-usage-monitor` `usage.json` into the shared store.
+- `flush` strictly validates complete records (default `--source antigravity`) and exits `1` on any unreadable line, incomplete collection, or lock timeout—making it safe to gate log cleanup scripts (such as `clear-ai-history`). `--source cursor` (or `--cursor-monitor-home` with `--source all`) forces one Cursor ledger sync regardless of `cursorSyncEnabled`.
+- `import` merges another v1–v3 ledger or `cursor-usage-monitor` `usage.json` (including eligible folded `daily` buckets) into the shared store.
 - Exit codes: `0` success, `1` collection/store/lock failure, `2` invalid arguments.
 
 ## Pricing, Privacy & Storage

@@ -12,7 +12,7 @@ const asRoot = process.getuid?.() === 0;
 /** Both names of the shared folder are set, and every home variable is cleared, so nothing on the machine running the tests leaks in. */
 const cliEnv = (home: string, shared = path.join(home, 'shared')) => ({
   ...process.env, HOME: home, USERPROFILE: home, AGY_TOKEN_TRACKER_HOME: shared, AGY_TOKEN_MONITOR_HOME: shared,
-  ANTIGRAVITY_HOME: '', DSH_HOME: '', CLAUDE_CONFIG_DIR: '', CODEX_HOME: '',
+  ANTIGRAVITY_HOME: '', DSH_HOME: '', CLAUDE_CONFIG_DIR: '', CODEX_HOME: '', CURSOR_USAGE_MONITOR_HOME: '',
 });
 const run = (home: string, ...args: string[]) => spawnSync(process.execPath, [cli, ...args], { env: cliEnv(home), encoding: 'utf8' });
 
@@ -121,7 +121,7 @@ test('no command, an unknown command, and a command with stray words print the u
 test('every malformed flush argument list is refused with the usage and exit 2, before anything is read', async () => {
   const home = await temporaryDirectory('agy-cli-flags-');
   const bad: string[][] = [
-    ['--source'], ['--source', 'nope'], ['--source', 'ALL'], ['--home'], ['--dsh-home'], ['--claude-home'], ['--codex-home'],
+    ['--source'], ['--source', 'nope'], ['--source', 'ALL'], ['--home'], ['--dsh-home'], ['--claude-home'], ['--codex-home'], ['--cursor-monitor-home'],
     ['--home', '--source'], ['--source', 'claude', '--source', 'codex'], ['--home', 'a', '--home', 'b'],
     ['--bogus', 'x'], ['extra'], ['--source', 'claude', 'extra'], ['--source', 'claude', '--codex-home'], ['--help'], ['-h'],
   ];
@@ -144,13 +144,29 @@ test('each home flag points its source at the given folder, and --source all rep
   const res = run(home, 'flush', '--source', 'all', '--home', agy, '--dsh-home', dsh, '--claude-home', claude, '--codex-home', codex);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /1 records added or updated from 1 changed files/);
-  assert.deepEqual(res.stdout.split('\n').filter(l => /: (Ready|Incomplete|Not installed|Disabled)$/.test(l)), ['Antigravity: Ready', 'DSH: Ready', 'Claude Code: Ready', 'Codex: Ready']);
+  assert.deepEqual(res.stdout.split('\n').filter(l => /: (Ready|Incomplete|Not installed|Disabled)$/.test(l)), ['Antigravity: Ready', 'DSH: Ready', 'Claude Code: Ready', 'Codex: Ready', 'Cursor: Disabled']);
   const single = run(home, 'flush', '--source', 'claude', '--claude-home', claude);
   assert.equal(single.status, 0, single.stderr);
   assert.match(single.stdout, /Claude Code: Ready/);
   assert.doesNotMatch(single.stdout, /Codex/);
   assert.match(run(home, 'flush', '--source', 'codex', '--codex-home', codex).stdout, /Codex: Ready/);
   assert.match(run(home, 'flush', '--source', 'dsh', '--dsh-home', dsh).stdout, /DSH: Ready/);
+
+  const cursorMonitor = path.join(home, 'cursor-monitor');
+  await fs.mkdir(cursorMonitor);
+  await fs.writeFile(path.join(cursorMonitor, 'usage.json'), JSON.stringify({
+    version: 1,
+    meta: { lastFetchAt: Date.parse('2026-11-20T10:00:00Z') },
+    events: [[Date.parse('2026-11-20T10:00:00Z'), 'composer-2.5', 100, 20, 0, 0, 0, 0, 'conv-cli']],
+    daily: {},
+  }));
+  const cursorOnly = run(home, 'flush', '--source', 'cursor', '--cursor-monitor-home', cursorMonitor);
+  assert.equal(cursorOnly.status, 0, cursorOnly.stderr);
+  assert.match(cursorOnly.stdout, /Cursor: Ready/);
+  assert.doesNotMatch(cursorOnly.stdout, /Claude Code/);
+  const allWithCursor = run(home, 'flush', '--source', 'all', '--home', agy, '--dsh-home', dsh, '--claude-home', claude, '--codex-home', codex, '--cursor-monitor-home', cursorMonitor);
+  assert.equal(allWithCursor.status, 0, allWithCursor.stderr);
+  assert.deepEqual(allWithCursor.stdout.split('\n').filter(l => /: (Ready|Incomplete|Not installed|Disabled)$/.test(l)), ['Antigravity: Ready', 'DSH: Ready', 'Claude Code: Ready', 'Codex: Ready', 'Cursor: Ready']);
 });
 
 test('a source folder that was named but is missing fails the flush, while unnamed absent sources only read as not found', async () => {

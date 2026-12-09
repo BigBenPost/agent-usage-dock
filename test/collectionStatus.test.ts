@@ -80,3 +80,91 @@ test('trouble still comes first in the header, ahead of the four states, with th
   const { summary } = header(withHealth({ antigravity: absent('/a'), claude: { root: '/c', status: 'incomplete', attemptedAt, problems: ['one', 'two'] } }, ['three']));
   assert.match(summary.querySelector('.health-summary')!.firstElementChild!.textContent!, /^Needs attention · 3 issues$/);
 });
+
+test('Cursor follower states render disabled, Following, No ledger yet, and Incomplete cleanly, omitting interactive buttons offline', () => {
+  const bucket = { requests: 2, input: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 20 };
+  const ledger = '/home/me/.cursor-usage-monitor/usage.json';
+
+  // Disabled without data + updatesAvailable
+  const sDisabled = summarize({
+    days: {},
+    health: { root: '/store', attemptedAt, succeededAt: attemptedAt, problems: [] },
+    sourceHealth: { cursor: { root: ledger, status: 'disabled', attemptedAt, problems: [] } },
+    cursorSync: { updatesAvailable: true },
+  }, new Pricing(), NOW);
+  const docDisabled = parseHTML(renderBody(sDisabled, cfg)).document;
+  const chipDisabled = [...docDisabled.querySelectorAll('.health-chip')].at(-1)!;
+  assert.equal(chipDisabled.textContent, 'CursorSync off');
+  assert.equal(chipDisabled.getAttribute('class'), 'health-chip absent');
+  assert.doesNotMatch(docDisabled.querySelector('[data-key="collection-status"] > summary')!.textContent!, /Needs attention/);
+  const cardDisabled = docDisabled.querySelectorAll('.source-health')[4];
+  assert.match(cardDisabled.textContent!, /Newer usage is available in Cursor Usage Monitor/);
+  assert.ok(cardDisabled.querySelector('[data-action="sync-cursor"]'));
+  assert.ok(cardDisabled.querySelector('[data-action="enable-cursor-sync"]'));
+
+  // Disabled with recorded Cursor data shows Imported (ready)
+  const sDisabledRecorded = summarize({
+    days: { '2026-10-20': { cursor: { 'composer-2.5': bucket } } },
+    health: { root: '/store', attemptedAt, succeededAt: attemptedAt, problems: [] },
+    sourceHealth: { cursor: { root: ledger, status: 'disabled', attemptedAt, problems: [] } },
+    cursorSync: { updatesAvailable: false },
+  }, new Pricing(), NOW);
+  const docDisabledRec = parseHTML(renderBody(sDisabledRecorded, cfg)).document;
+  const chipRec = [...docDisabledRec.querySelectorAll('.health-chip')].at(-1)!;
+  assert.equal(chipRec.textContent, 'CursorImported');
+  assert.equal(chipRec.getAttribute('class'), 'health-chip ready');
+
+  // Following (ok) with monitorLastFetchAt, lastSyncedAt, cadence, accountChangedAt
+  const sOk = summarize({
+    days: { '2026-10-20': { cursor: { 'composer-2.5': bucket } } },
+    health: { root: '/store', attemptedAt, succeededAt: attemptedAt, problems: [] },
+    sourceHealth: { cursor: { root: ledger, status: 'ok', attemptedAt, succeededAt: attemptedAt, problems: [] } },
+    cursorSync: {
+      lastSyncedAt: attemptedAt,
+      monitorLastFetchAt: NOW - 60_000,
+      account: 'acct-2',
+      previousAccount: 'acct-1',
+      accountChangedAt: attemptedAt,
+    },
+  }, new Pricing(), NOW);
+  const docOk = parseHTML(renderBody(sOk, normalizeConfig({ cursorSyncEnabled: true, cursorSyncIntervalHours: 24 }))).document;
+  assert.equal([...docOk.querySelectorAll('.health-chip')].at(-1)!.textContent, 'CursorFollowing');
+  const cardOk = docOk.querySelectorAll('.source-health')[4];
+  assert.match(cardOk.textContent!, /Following Cursor Usage Monitor/);
+  assert.match(cardOk.textContent!, /Monitor last fetch/);
+  assert.match(cardOk.textContent!, /Every 24h/);
+  assert.match(cardOk.textContent!, /Cursor account changed/);
+  assert.equal(cardOk.querySelector('details code')?.textContent, ledger);
+  assert.ok(cardOk.querySelector('[data-action="sync-cursor"]'));
+
+  // Cadence 0h renders "On every refresh" and offline mode omits interactive buttons
+  const docOffline = parseHTML(renderBody(sOk, normalizeConfig({ cursorSyncEnabled: true, cursorSyncIntervalHours: 0 }), undefined, { offline: { exportedAt: attemptedAt } })).document;
+  assert.match(docOffline.querySelectorAll('.source-health')[4].textContent!, /On every refresh/);
+  assert.equal(docOffline.querySelector('[data-action="sync-cursor"]'), null);
+  assert.equal(docOffline.querySelector('[data-action="enable-cursor-sync"]'), null);
+
+  // not-found renders No ledger yet (absent, never Needs attention)
+  const sNotFound = summarize({
+    days: {},
+    health: { root: '/store', attemptedAt, succeededAt: attemptedAt, problems: [] },
+    sourceHealth: { cursor: { root: ledger, status: 'not-found', attemptedAt, problems: [] } },
+  }, new Pricing(), NOW);
+  const htmlNotFound = renderBody(sNotFound, cfg);
+  const docNotFound = parseHTML(htmlNotFound).document;
+  assert.equal([...docNotFound.querySelectorAll('.health-chip')].at(-1)!.textContent, 'CursorNo ledger yet');
+  assert.equal([...docNotFound.querySelectorAll('.health-chip')].at(-1)!.getAttribute('class'), 'health-chip absent');
+  assert.doesNotMatch(htmlNotFound, /Needs attention|Incomplete scan/);
+  assert.match(docNotFound.querySelectorAll('.source-health')[4].textContent!, new RegExp(ledger.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // incomplete raises Needs attention AND top Incomplete scan banner even when health.problems is empty
+  const sIncomplete = summarize({
+    days: {},
+    health: { root: '/store', attemptedAt, succeededAt: attemptedAt, problems: [] },
+    sourceHealth: { cursor: { root: ledger, status: 'incomplete', attemptedAt, problems: ['Cursor ledger is not valid JSON'] } },
+  }, new Pricing(), NOW);
+  const docIncomplete = parseHTML(renderBody(sIncomplete, cfg)).document;
+  assert.equal([...docIncomplete.querySelectorAll('.health-chip')].at(-1)!.textContent, 'CursorIncomplete');
+  assert.match(docIncomplete.querySelector('.banner.warn')!.textContent!, /Incomplete scan/);
+  assert.match(docIncomplete.querySelector('.health-flag')!.textContent!, /Needs attention · 1 issue/);
+  assert.match(docIncomplete.querySelectorAll('.source-health')[4].textContent!, /Cursor ledger is not valid JSON/);
+});

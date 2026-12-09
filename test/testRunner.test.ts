@@ -40,6 +40,7 @@ const SENTINELS = {
   DSH_HOME: '/sentinel/dsh',
   CLAUDE_CONFIG_DIR: '/sentinel/claude',
   CODEX_HOME: '/sentinel/codex',
+  CURSOR_USAGE_MONITOR_HOME: '/sentinel/cursor-monitor',
   AGY_TEST_REQUIRE_SQLITE: '1',
   NODE_OPTIONS: '--no-warnings',
 };
@@ -82,7 +83,7 @@ test('report', async () => {
   assert.equal(variables.HOME, path.join(seen.tmpdir, 'home'));
   assert.equal(variables.USERPROFILE, variables.HOME);
   assert.equal(seen.homedir, variables.HOME);
-  for (const name of ['AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'AGY_SQLITE3', 'AGY_ANYTHING_ELSE', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME']) {
+  for (const name of ['AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'AGY_SQLITE3', 'AGY_ANYTHING_ELSE', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME']) {
     assert.equal(variables[name], null, `${name} must not reach the tests`);
   }
   assert.equal(variables.AGY_TEST_REQUIRE_SQLITE, '1', 'AGY_TEST_* switches pass through');

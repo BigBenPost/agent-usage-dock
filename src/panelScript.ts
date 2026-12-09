@@ -269,6 +269,8 @@ export const SCRIPT = `${HOVER_SCRIPT}
     var page = t.closest('button[data-page]');
     if (page && !page.disabled) { chooseSessions(sessionView().sort, state.sources, Number(page.dataset.page)); return; }
     if (t.closest('[data-action="configure-rates"]')) { post({ type: 'configureRates' }); return; }
+    if (t.closest('[data-action="sync-cursor"]')) { post({ type: 'syncCursor' }); return; }
+    if (t.closest('[data-action="enable-cursor-sync"]')) { post({ type: 'enableCursorSync' }); return; }
     if (t.closest('[data-action="open-log"]')) { post({ type: 'openLog', key: state.openKey }); return; }
     if (t.closest('[data-action="close"]') || ((t === scrim || t === popup) && downTarget === t)) { closeSession(); return; }
     var pie = t.closest('[data-pie-set]');
