@@ -2,7 +2,7 @@
   "name": "agent-usage-dock",
   "displayName": "agent-usage-dock",
   "description": "Local agent usage, cost estimates and shared budget for Antigravity, DSH, Claude Code, Codex and Cursor",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "publisher": "zhang-xijue",
   "author": {
     "name": "zhang.xijue",

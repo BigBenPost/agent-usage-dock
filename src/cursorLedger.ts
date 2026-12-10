@@ -163,35 +163,81 @@ export function cursorDailyRecords(
 }
 
 const CURSOR_ID = /^(cursor:\d+:[0-9a-f]{10})(?::\d+)?$/;
+const UNKNOWN_MODEL = 'unknown-model';
 
-/** One-to-one matching within an import: a held request may satisfy at most one incoming request. */
+function cursorTokenKey(rec: UsageRecord): string {
+  const { input, output, cacheRead, cacheWrite, cacheWrite1h } = rec.tokens;
+  return `${rec.ts ?? ''}|${input}|${output}|${cacheRead}|${cacheWrite}|${cacheWrite1h}`;
+}
+
+function cursorExactKey(rec: UsageRecord): string {
+  return `${safeModel(rec.model)}|${cursorTokenKey(rec)}`;
+}
+
+function cursorRenameKey(rec: UsageRecord): string {
+  return `${cursorTokenKey(rec)}|${rec.session ?? ''}`;
+}
+
+/**
+ * Orders incoming records so real model names claim matching slots before `unknown-model` placeholders
+ * and known sessions claim matching slots before anonymous copies.
+ */
+export function orderCursorIncoming(records: readonly UsageRecord[]): UsageRecord[] {
+  return [...records].sort((a, b) =>
+    Number(safeModel(a.model) === UNKNOWN_MODEL) - Number(safeModel(b.model) === UNKNOWN_MODEL)
+    || Number(!a.session) - Number(!b.session),
+  );
+}
+
+/**
+ * One-to-one matching within an import: a held request may satisfy at most one incoming request.
+ * Matches exact `(ts, model, tokens)` first (allowing session backfill), then falls back to
+ * `(ts, tokens, session)` when one side is `unknown-model` and the other has a real name so
+ * model-name corrections update the held record in place without changing its id or double-counting.
+ */
 export class CursorMatcher {
   private readonly used = new Set<string>();
-  private readonly groups = new Map<string, string[]>();
+  private readonly exactGroups = new Map<string, string[]>();
+  private readonly renameGroups = new Map<string, string[]>();
+
   constructor(private readonly held: Record<string, UsageRecord>) {
-    for (const id of Object.keys(held)) {
-      const base = CURSOR_ID.exec(id)?.[1];
-      if (base) {
-        let group = this.groups.get(base);
-        if (!group) this.groups.set(base, group = []);
-        group.push(id);
-      }
+    for (const [id, rec] of Object.entries(held)) {
+      if (!CURSOR_ID.test(id)) continue;
+      const exact = cursorExactKey(rec);
+      let group = this.exactGroups.get(exact);
+      if (!group) this.exactGroups.set(exact, group = []);
+      group.push(id);
+
+      const rename = cursorRenameKey(rec);
+      let renameGroup = this.renameGroups.get(rename);
+      if (!renameGroup) this.renameGroups.set(rename, renameGroup = []);
+      renameGroup.push(id);
     }
   }
 
   slot(rec: UsageRecord): string {
     const base = CURSOR_ID.exec(rec.id)?.[1];
     if (!base) return rec.id;
-    const group = this.groups.get(base) ?? [];
-    const slots = group.filter(id => !this.used.has(id));
-    let id = slots.find(id => this.held[id].session === rec.session)
-      ?? slots.find(id => !this.held[id].session || !rec.session);
+
+    const exactSlots = (this.exactGroups.get(cursorExactKey(rec)) ?? []).filter(id => !this.used.has(id));
+    let id = exactSlots.find(candidate => this.held[candidate].session === rec.session)
+      ?? exactSlots.find(candidate => !this.held[candidate].session || !rec.session);
+
+    if (!id) {
+      const renameSlots = (this.renameGroups.get(cursorRenameKey(rec)) ?? []).filter(candidate => !this.used.has(candidate));
+      if (safeModel(rec.model) === UNKNOWN_MODEL) {
+        id = renameSlots.find(candidate => this.held[candidate].session === rec.session);
+      } else {
+        id = renameSlots.find(candidate =>
+          this.held[candidate].session === rec.session && safeModel(this.held[candidate].model) === UNKNOWN_MODEL,
+        );
+      }
+    }
+
     if (!id) {
       let n = 0;
       id = base;
       while (this.held[id] || this.used.has(id)) id = `${base}:${++n}`;
-      group.push(id);
-      this.groups.set(base, group);
     }
     this.used.add(id);
     return id;

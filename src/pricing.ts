@@ -40,6 +40,7 @@ const GOOGLE = 'Historical Google reference · https://ai.google.dev/gemini-api/
 const OPENAI_STANDARD = OPENAI + ' (prompts up to 272K tokens)';
 const CURSOR = 'Cursor list price · https://cursor.com/docs/models';
 const CURSOR_FITTED = 'Cursor price, fitted to the list value in a Cursor usage ledger · https://cursor.com/docs/models';
+const XAI = 'Official xAI reference · https://docs.x.ai/docs/models';
 const DEEPSEEK = 'Official DeepSeek reference · https://api-docs.deepseek.com/quick_start/pricing/ (peak rates)';
 const USER_OVERRIDE = 'User override';
 
@@ -77,21 +78,33 @@ export const CODEX_RATES: RateEntry[] = [
   { match: 'gpt-5.3-codex', input: 1.75, cacheRead: 0.175, cacheWrite: 1.75, output: 14, note: OPENAI_STANDARD },
   { match: ['gpt-5.2', 'gpt-5.2-codex'], input: 1.75, cacheRead: 0.175, cacheWrite: 1.75, output: 14, note: OPENAI_STANDARD },
   { match: ['gpt-5', 'gpt-5-codex', 'gpt-5.1', 'gpt-5.1-codex'], input: 1.25, cacheRead: 0.125, cacheWrite: 1.25, output: 10, note: OPENAI_STANDARD },
+  { match: 'gpt-5-mini', input: 0.25, cacheRead: 0.025, cacheWrite: 0.25, output: 2, note: OPENAI_STANDARD },
 ];
 
 /**
- * Cursor's own models and modes. Cursor's page lists Composer 2.5 and its fast variant; the older Composer models, Auto and the
- * review agent are no longer on it, so their rates are fitted to the list value in a Cursor usage ledger. The cache-write rate is the
- * input rate, as the page gives none.
+ * Cursor's own models, modes and Grok models. Cursor's page lists Composer 2.5, Grok 4.5–4.7 and their fast variants;
+ * older Composer models, Auto and the review agent are fitted to a Cursor usage ledger, and standalone xAI Grok models
+ * use xAI's reference rates. Where a page gives no cache-write rate, the input rate is used.
  */
 export const CURSOR_RATES: RateEntry[] = [
   { match: 'composer-2.5', input: 0.5, cacheRead: 0.2, cacheWrite: 0.5, output: 2.5, note: CURSOR },
   { match: 'composer-2.5-fast', input: 3, cacheRead: 0.5, cacheWrite: 3, output: 15, note: CURSOR },
   { match: 'composer-2', input: 0.5, cacheRead: 0.2, cacheWrite: 0.5, output: 2.5, note: CURSOR_FITTED },
   { match: 'composer-2-fast', input: 1.5, cacheRead: 0.35, cacheWrite: 1.5, output: 7.5, note: CURSOR_FITTED },
+  { match: 'composer-1.5', input: 3.5, cacheRead: 0.35, cacheWrite: 3.5, output: 17.5, note: CURSOR },
   { match: 'composer-1', input: 1.25, cacheRead: 0.125, cacheWrite: 1.25, output: 10, note: CURSOR_FITTED },
   { match: 'cursor-auto', input: 1.25, cacheRead: 0.25, cacheWrite: 1.25, output: 6, note: CURSOR_FITTED },
   { match: 'cursor-agent-review', input: 5, cacheRead: 0.5, cacheWrite: 6.25, output: 25, note: CURSOR_FITTED },
+  { match: ['cursor-grok-4.7', 'grok-4.7', 'cursor-grok-4.6', 'grok-4.6', 'cursor-grok-4.5', 'grok-4.5'], input: 2, cacheRead: 0.5, cacheWrite: 2, output: 6, note: CURSOR },
+  { match: ['cursor-grok-4.7-fast', 'grok-4.7-fast', 'cursor-grok-4.6-fast', 'grok-4.6-fast'], input: 4, cacheRead: 1, cacheWrite: 4, output: 12, note: CURSOR },
+  { match: ['cursor-grok-4.5-fast', 'grok-4.5-fast'], input: 4, cacheRead: 1, cacheWrite: 4, output: 18, note: CURSOR },
+  { match: ['cursor-grok-4.3', 'grok-4.3'], input: 1.25, cacheRead: 0.2, cacheWrite: 1.25, output: 2.5, note: XAI },
+  { match: ['cursor-grok-build-0.1', 'grok-build-0.1'], input: 1, cacheRead: 0.2, cacheWrite: 1, output: 2, note: XAI },
+  { match: ['grok-4', 'grok-3', 'grok-3-beta'], input: 3, cacheRead: 0.75, cacheWrite: 3, output: 15, note: XAI },
+  { match: ['grok-4-fast', 'grok-4-fast-reasoning', 'grok-4-fast-non-reasoning', 'grok-4.1-fast', 'grok-4.1-fast-reasoning', 'grok-4.1-fast-non-reasoning'], input: 0.2, cacheRead: 0.05, cacheWrite: 0.2, output: 0.5, note: XAI },
+  { match: ['grok-code-fast-1', 'grok-code-fast'], input: 0.2, cacheRead: 0.02, cacheWrite: 0.2, output: 1.5, note: XAI },
+  { match: ['grok-3-fast', 'grok-3-fast-beta'], input: 5, cacheRead: 1.25, cacheWrite: 5, output: 25, note: XAI },
+  { match: ['grok-3-mini', 'grok-3-mini-beta'], input: 0.3, cacheRead: 0.075, cacheWrite: 0.3, output: 0.5, note: XAI },
 ];
 
 /** The Antigravity table. Its Claude models resolve through `ANTHROPIC_RATES`. */
@@ -109,7 +122,10 @@ export const DEFAULT_RATES: RateEntry[] = [
   { match: 'gemini-4-carbon', input: 4, cacheRead: 0.2, cacheWrite: 4, output: 20, note: GOOGLE },
   { match: 'gemini-1.0-pro', input: 0.50, cacheRead: 0.50, cacheWrite: 0.50, output: 1.50, note: GOOGLE },
   { match: 'gpt-4o-mini', input: 0.15, cacheRead: 0.075, cacheWrite: 0.15, output: 0.60, note: OPENAI },
+  { match: 'gpt-4.1-mini', input: 0.4, cacheRead: 0.1, cacheWrite: 0.4, output: 1.6, note: OPENAI },
+  { match: 'gpt-4.1', input: 2, cacheRead: 0.5, cacheWrite: 2, output: 8, note: OPENAI },
   { match: ['o3-mini', 'o1-mini'], input: 1.10, cacheRead: 0.55, cacheWrite: 1.10, output: 4.40, note: OPENAI },
+  { match: 'o4-mini', input: 1.1, cacheRead: 0.275, cacheWrite: 1.1, output: 4.4, note: OPENAI },
   { match: ['o1', 'o3'], input: 15.0, cacheRead: 7.50, cacheWrite: 15.0, output: 60.0, note: OPENAI },
   { match: 'gpt-4o', input: 2.50, cacheRead: 1.25, cacheWrite: 2.50, output: 10.0, note: OPENAI },
 ];

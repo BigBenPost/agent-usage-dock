@@ -32,6 +32,9 @@ const CURSOR_NAMES: [string, string][] = [
   ['gpt-5.4-medium', 'gpt-5.4'], ['gpt-5.2-codex-xhigh', 'gpt-5.2-codex'], ['composer-1', 'composer-1'], ['gemini-3.8-flash-high', 'gemini-3.8-flash'],
   ['gpt-5.2', 'gpt-5.2'], ['claude-opus-5-5-low', 'claude-opus-5-5'], ['claude-4.6-sonnet-medium-thinking', 'claude-sonnet-4-6'],
   ['gemini-4-argon', 'gemini-4-argon'], ['claude-4-sonnet-thinking', 'claude-sonnet-4'],
+  ['cursor-grok-4.5-high', 'cursor-grok-4.5'], ['cursor-grok-4.5-high-fast', 'cursor-grok-4.5-fast'],
+  ['cursor-grok-4.6-xhigh', 'cursor-grok-4.6'], ['cursor-grok-4.7-low-fast', 'cursor-grok-4.7-fast'],
+  ['grok-4.5-medium', 'grok-4.5'], ['grok-code-fast-1', 'grok-code-fast-1'], ['grok-3-mini-high', 'grok-3-mini'],
 ];
 
 test('Cursor\'s spellings of a model read as the name every other tool gives it: no effort, no thinking mark, Anthropic\'s order', () => {
@@ -99,8 +102,8 @@ test('Cursor is the fifth tool: the ledger holds it, nothing scans it, and the n
   assert.deepEqual(Object.keys(sessions), ['cursor:abc123']);
 });
 
-test('Composer is a family of its own, and so are Cursor\'s Auto and review modes', () => {
-  for (const model of ['composer-2.5', 'composer-2-fast', 'cursor-auto', 'cursor-agent-review']) assert.equal(modelFamily(model), 'composer', model);
+test('Composer is a family of its own, and so are Cursor\'s Auto, review and cursor-grok modes', () => {
+  for (const model of ['composer-2.5', 'composer-2-fast', 'composer-1.5', 'cursor-auto', 'cursor-agent-review', 'cursor-grok-4.5-high', 'cursor-grok-4.5-fast', 'cursor-grok-4.7-xhigh']) assert.equal(modelFamily(model), 'composer', model);
   assert.equal(modelFamily('claude-opus-4-6'), 'opus');
 });
 
@@ -122,6 +125,23 @@ test('every model in the ledger of Cursor is priced from the tables or from your
   assert.deepEqual(price('gemini-4-neon-high'), [3, 0.15, 15]);
   assert.deepEqual(price('gemini-4-carbon-high'), [4, 0.2, 20]);
   assert.deepEqual(price('gemini-3.5-flash'), [1.5, 0.15, 9]);
+  assert.deepEqual(price('cursor-grok-4.5-high'), [2, 0.5, 6]);
+  assert.equal(pricing.rateFor('cursor-grok-4.5-high', 'cursor')!.cacheWrite, 2);
+  assert.deepEqual(price('cursor-grok-4.5-high-fast'), [4, 1, 18]);
+  assert.deepEqual(price('cursor-grok-4.6-xhigh'), [2, 0.5, 6]);
+  assert.deepEqual(price('cursor-grok-4.6-fast'), [4, 1, 12]);
+  assert.deepEqual(price('cursor-grok-4.7-low-fast'), [4, 1, 12]);
+  assert.deepEqual(price('grok-4.3'), [1.25, 0.2, 2.5]);
+  assert.deepEqual(price('grok-build-0.1'), [1, 0.2, 2]);
+  assert.deepEqual(price('grok-4'), [3, 0.75, 15]);
+  assert.deepEqual(price('grok-4-fast-reasoning'), [0.2, 0.05, 0.5]);
+  assert.deepEqual(price('grok-code-fast-1'), [0.2, 0.02, 1.5]);
+  assert.deepEqual(price('grok-3-mini-high'), [0.3, 0.075, 0.5]);
+  assert.deepEqual(price('composer-1.5'), [3.5, 0.35, 17.5]);
+  assert.deepEqual(price('gpt-5-mini-high'), [0.25, 0.025, 2]);
+  assert.deepEqual(price('gpt-4.1'), [2, 0.5, 8]);
+  assert.deepEqual(price('gpt-4.1-mini'), [0.4, 0.1, 1.6]);
+  assert.deepEqual(price('o4-mini-high'), [1.1, 0.275, 4.4]);
   assert.equal(new Pricing().rateFor('composer-2.5', 'claude'), undefined, 'the Composer rows belong to Cursor, not to every tool');
   const scoped = new Pricing({ 'cursor/gpt-5.5': { output: 31 } });
   assert.equal(scoped.rateFor('gpt-5.5', 'cursor')!.output, 31, 'a rate scoped to Cursor reaches Cursor');

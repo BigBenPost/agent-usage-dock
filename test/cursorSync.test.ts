@@ -402,3 +402,112 @@ test('fast-path sameRecord and sameAccounting match exact semantics with and wit
   assert.equal(sameRecord(withEvA, withEvB), false, 'different revision is not exact sameRecord');
   assert.equal(sameAccounting(withEvA, withEvB), true, 'different revision and key order is sameAccounting');
 });
+
+test('Cursor request renamed between unknown-model and real name updates in place without duplicating across sync, import and archive', async () => {
+  const { root, monitorHome, ledgerPath, storeFile, store } = await fixture();
+  const ts = '2026-12-08T10:00:00.123Z';
+  const tokens: [number, number, number, number] = [4, 2619, 9044, 4559];
+  const unknownEv = ev(ts, 'unknown-model', tokens, 'conv-haiku');
+  const realEv = ev(ts, 'claude-haiku-5-5-thinking-high', tokens, 'conv-haiku');
+  const extra1 = ev('2026-12-08T10:05:00.000Z', 'cursor-grok-4.5-high', [16329, 2898, 5668, 0], 'conv-grok');
+  const extra2 = ev('2026-12-08T10:06:00.000Z', 'composer-2.5', [1000, 200, 500, 0], 'conv-comp');
+  const extra3 = ev('2026-12-08T10:07:00.000Z', 'composer-2.5', [1200, 300, 400, 0], 'conv-comp');
+  const t0 = T('2026-12-09T10:00:00Z');
+
+  // 1. Sync ledger with unknown-model + extra1.
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([unknownEv, extra1])));
+  const r1 = await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0,
+  });
+  assert.equal(r1.changed, 2);
+  assert.equal(Object.keys(store.data.records).length, 2);
+  const heldUnknown = Object.values(store.data.records).find(r => r.session === 'conv-haiku')!;
+  assert.equal(heldUnknown.model, 'unknown-model');
+  const heldId = heldUnknown.id;
+  const s1 = summarize(store.data, new Pricing(), t0, '2026-12');
+  assert.deepEqual(s1.unpriced, ['unknown-model']);
+
+  // 2. Sync ledger with corrected real name + extra2.
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([realEv, extra1, extra2])));
+  const r2 = await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0 + 60_000,
+  });
+  assert.equal(r2.changed, 2, '1 renamed record + 1 new record');
+  assert.equal(Object.keys(store.data.records).length, 3, 'no duplicate record created');
+  assert.equal(store.data.records[heldId]?.model, 'claude-haiku-5-5-thinking-high', 'held id is preserved with the real model name');
+  assert.equal(Object.values(store.data.records).filter(r => r.model === 'unknown-model').length, 0);
+  const s2 = summarize(store.data, new Pricing(), t0, '2026-12');
+  assert.equal(s2.unpriced.length, 0, 'renamed Haiku and cursor-grok-4.5-high are both priced');
+  const archive2 = JSON.parse(await fs.readFile(path.join(root, 'archive', 'history-ledger-v3.json'), 'utf8'));
+  assert.deepEqual(archive2.records, store.data.records, 'working ledger and archive match after rename');
+
+  // 3. Sync the first ledger (unknown-model) again + extra3.
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([unknownEv, extra1, extra3])));
+  const r3 = await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0 + 120_000,
+  });
+  assert.equal(r3.changed, 1, 'only extra3 is new; unknown-model does not overwrite or duplicate');
+  assert.equal(Object.keys(store.data.records).length, 4);
+  assert.equal(store.data.records[heldId]?.model, 'claude-haiku-5-5-thinking-high', 'real name beats unknown-model');
+  const archive3 = JSON.parse(await fs.readFile(path.join(root, 'archive', 'history-ledger-v3.json'), 'utf8'));
+  assert.deepEqual(archive3.records, store.data.records);
+
+  // 4. Sync the corrected real-name ledger again (must still match the held unknown-hash id!).
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([realEv, extra1, extra2, extra3])));
+  const r4 = await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0 + 180_000,
+  });
+  assert.equal(r4.changed, 0, 're-syncing real name matches held record without duplicating');
+  assert.equal(Object.keys(store.data.records).length, 4);
+  assert.equal(store.data.records[heldId]?.model, 'claude-haiku-5-5-thinking-high');
+
+  // 5. Same behaviour via store.absorb / mergeData (cli.js import path), including reverse order (real first, then unknown).
+  const importDir = path.join(root, 'import-isolated');
+  await fs.mkdir(importDir, { recursive: true });
+  const importFile = path.join(importDir, 'usage-v3.json');
+  const importLedger = path.join(importDir, 'import-cursor.json');
+  const importStore = await UsageStore.load(importFile);
+  await fs.writeFile(importLedger, JSON.stringify(monitorLedger([realEv])));
+  await importStore.absorb(importLedger);
+  assert.equal(Object.keys(importStore.data.records).length, 1);
+  const realId = Object.keys(importStore.data.records)[0];
+  await fs.writeFile(importLedger, JSON.stringify(monitorLedger([unknownEv])));
+  await importStore.absorb(importLedger);
+  assert.equal(Object.keys(importStore.data.records).length, 1, 'import of unknown-model does not duplicate a held real name');
+  assert.equal(importStore.data.records[realId]?.model, 'claude-haiku-5-5-thinking-high');
+});
+
+test('Cursor look-alike requests stay separate: different conversation, tokens, millisecond, or two different real names', async () => {
+  const { monitorHome, ledgerPath, storeFile, store } = await fixture();
+  const ts = '2026-12-08T11:00:00.500Z';
+  const tokens: [number, number, number, number] = [10, 20, 30, 40];
+  const baseUnknown = ev(ts, 'unknown-model', tokens, 'conv-1');
+  const diffConv = ev(ts, 'claude-haiku-5-5-thinking-high', tokens, 'conv-2');
+  const noConv = ev(ts, 'claude-haiku-5-5-thinking-high', tokens, '');
+  const diffTokens = ev(ts, 'claude-haiku-5-5-thinking-high', [10, 21, 30, 40], 'conv-1');
+  const diffMs = ev('2026-12-08T11:00:00.501Z', 'claude-haiku-5-5-thinking-high', tokens, 'conv-1');
+  const t0 = T('2026-12-09T10:00:00Z');
+
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([baseUnknown])));
+  await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0,
+  });
+  assert.equal(Object.keys(store.data.records).length, 1);
+
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([baseUnknown, diffConv, noConv, diffTokens, diffMs])));
+  await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0 + 60_000,
+  });
+  assert.equal(Object.keys(store.data.records).length, 5, 'none of the look-alikes merged into baseUnknown');
+
+  // Now rename baseUnknown to real name A, then bring in a second real name B at the exact same ts, tokens, conv-1.
+  const realA = ev(ts, 'claude-sonnet-5-5-high', tokens, 'conv-1');
+  const realB = ev(ts, 'composer-2.5', tokens, 'conv-1');
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([realA, realB])));
+  await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: t0 + 120_000,
+  });
+  assert.equal(Object.keys(store.data.records).length, 6, 'realA replaced baseUnknown, realB stayed separate as a second real name');
+  const atBase = Object.values(store.data.records).filter(r => r.ts === T(ts) && r.session === 'conv-1' && r.tokens.output === 20);
+  assert.deepEqual(atBase.map(r => r.model).sort(), ['claude-sonnet-5-5-high', 'composer-2.5']);
+});

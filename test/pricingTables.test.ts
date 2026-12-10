@@ -10,7 +10,7 @@ const rateOf = (model: string, source: Source = 'claude', pricing = new Pricing(
 const entryRate = (entry: RateEntry) => price(entry);
 const tokens = (over: Partial<Tokens> = {}): Tokens => ({ input: 1e6, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 1e6, ...over });
 
-const TABLES: [string, Source, RateEntry[]][] = [['Anthropic', 'claude', ANTHROPIC_RATES], ['Codex', 'codex', CODEX_RATES], ['Antigravity', 'antigravity', DEFAULT_RATES]];
+const TABLES: [string, Source, RateEntry[]][] = [['Anthropic', 'claude', ANTHROPIC_RATES], ['Codex', 'codex', CODEX_RATES], ['Antigravity', 'antigravity', DEFAULT_RATES], ['Cursor', 'cursor', CURSOR_RATES]];
 
 test('every key in every table resolves to its own entry', () => {
   for (const [name, source, entries] of TABLES) {
@@ -65,10 +65,21 @@ test('no price changed except the Claude rows of the Antigravity table, which no
     'gpt-6-astra: 10/1/12.5/-/50', 'gpt-6-sol: 2/0.2/2.5/-/10', 'gpt-6-luna: 0.1/0.01/0.125/-/0.5', 'gpt-5.6-sol: 4/0.4/5/-/20',
     'gpt-5.6-terra: 2/0.2/2.5/-/12', 'gpt-5.6-luna: 0.2/0.02/0.25/-/1.2', 'gpt-5.5-fast: 10/1/10/-/60', 'gpt-5.5: 5/0.5/5/-/30', 'gpt-5.4: 2.5/0.25/2.5/-/15',
     'gpt-5.3-codex: 1.75/0.175/1.75/-/14', 'gpt-5.2,gpt-5.2-codex: 1.75/0.175/1.75/-/14', 'gpt-5,gpt-5-codex,gpt-5.1,gpt-5.1-codex: 1.25/0.125/1.25/-/10',
+    'gpt-5-mini: 0.25/0.025/0.25/-/2',
   ]);
   assert.deepEqual(rows(CURSOR_RATES), [
-    'composer-2.5: 0.5/0.2/0.5/-/2.5', 'composer-2.5-fast: 3/0.5/3/-/15', 'composer-2: 0.5/0.2/0.5/-/2.5', 'composer-2-fast: 1.5/0.35/1.5/-/7.5', 'composer-1: 1.25/0.125/1.25/-/10',
+    'composer-2.5: 0.5/0.2/0.5/-/2.5', 'composer-2.5-fast: 3/0.5/3/-/15', 'composer-2: 0.5/0.2/0.5/-/2.5', 'composer-2-fast: 1.5/0.35/1.5/-/7.5', 'composer-1.5: 3.5/0.35/3.5/-/17.5', 'composer-1: 1.25/0.125/1.25/-/10',
     'cursor-auto: 1.25/0.25/1.25/-/6', 'cursor-agent-review: 5/0.5/6.25/-/25',
+    'cursor-grok-4.7,grok-4.7,cursor-grok-4.6,grok-4.6,cursor-grok-4.5,grok-4.5: 2/0.5/2/-/6',
+    'cursor-grok-4.7-fast,grok-4.7-fast,cursor-grok-4.6-fast,grok-4.6-fast: 4/1/4/-/12',
+    'cursor-grok-4.5-fast,grok-4.5-fast: 4/1/4/-/18',
+    'cursor-grok-4.3,grok-4.3: 1.25/0.2/1.25/-/2.5',
+    'cursor-grok-build-0.1,grok-build-0.1: 1/0.2/1/-/2',
+    'grok-4,grok-3,grok-3-beta: 3/0.75/3/-/15',
+    'grok-4-fast,grok-4-fast-reasoning,grok-4-fast-non-reasoning,grok-4.1-fast,grok-4.1-fast-reasoning,grok-4.1-fast-non-reasoning: 0.2/0.05/0.2/-/0.5',
+    'grok-code-fast-1,grok-code-fast: 0.2/0.02/0.2/-/1.5',
+    'grok-3-fast,grok-3-fast-beta: 5/1.25/5/-/25',
+    'grok-3-mini,grok-3-mini-beta: 0.3/0.075/0.3/-/0.5',
   ]);
   assert.deepEqual(rows(DEFAULT_RATES), [
     'gemini-1.5-flash-8b,gemini-flash-lite,flash_lite,gemini-2.0-flash-lite: 0.0375/0.01/0.0375/-/0.15',
@@ -84,7 +95,10 @@ test('no price changed except the Claude rows of the Antigravity table, which no
     'gemini-4-carbon: 4/0.2/4/-/20',
     'gemini-1.0-pro: 0.5/0.5/0.5/-/1.5',
     'gpt-4o-mini: 0.15/0.075/0.15/-/0.6',
+    'gpt-4.1-mini: 0.4/0.1/0.4/-/1.6',
+    'gpt-4.1: 2/0.5/2/-/8',
     'o3-mini,o1-mini: 1.1/0.55/1.1/-/4.4',
+    'o4-mini: 1.1/0.275/1.1/-/4.4',
     'o1,o3: 15/7.5/15/-/60',
     'gpt-4o: 2.5/1.25/2.5/-/10',
   ]);

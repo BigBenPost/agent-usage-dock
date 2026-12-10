@@ -1,0 +1,83 @@
+name: Release VSIX
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to publish (defaults to v<package.json version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y sqlite3
+      - name: Verify version and tag
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [ "${TAG}" != "v${VERSION}" ]; then
+              echo "Tag ${TAG} does not match package.json version ${VERSION}" >&2
+              exit 1
+            fi
+          else
+            TAG="${{ inputs.tag }}"
+            if [ -z "${TAG}" ]; then
+              TAG="v${VERSION}"
+            fi
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "vsix=agent-usage-dock-${VERSION}.vsix" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run check
+      - run: npm test -- --max-skipped 0
+        env:
+          AGY_TEST_REQUIRE_SQLITE: '1'
+      - run: npm run build
+      - run: npm run smoke
+      - run: npm run package
+      - run: npm run check:vsix
+      - name: Prepare checksums and release notes
+        run: |
+          VSIX="${{ steps.meta.outputs.vsix }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          sha256sum "${VSIX}" > SHA256SUMS.txt
+          node -e '
+            const fs = require("fs");
+            const version = process.argv[1];
+            const sections = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n").split(/^## /m);
+            const hit = sections.find(s => s.startsWith(version + " ") || s.startsWith(version + "\n"));
+            const notes = hit ? hit.slice(hit.indexOf("\n") + 1).trim() : `Release v${version}`;
+            fs.writeFileSync("RELEASE_NOTES.md", notes + "\n");
+          ' "${VERSION}"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VSIX="${{ steps.meta.outputs.vsix }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${VSIX}" SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" "${VSIX}" SHA256SUMS.txt \
+              --title "agent-usage-dock ${TAG}" \
+              --notes-file RELEASE_NOTES.md
+          fi

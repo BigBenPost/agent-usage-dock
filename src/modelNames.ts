@@ -10,6 +10,7 @@ const MARKS: [RegExp, RegExp][] = [
   [/^claude-/, marks('max|xhigh|high|medium|low', true)],
   [/^(?:gpt-|o\d)/, marks('extra-high|xhigh|high|medium|low|minimal', false)],
   [/^gemini-/, marks('xhigh|high|medium|low|minimal', false)],
+  [/^(?:cursor-)?grok-/, marks('extra-high|xhigh|high|medium|low|minimal', false)],
 ];
 
 /** Anthropic puts the family first (`claude-opus-4-6`), Cursor the version (`claude-4.6-opus`). The Claude 3 models keep the version first. */

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 — 2026-12-10
+
+- Deduplicate Cursor requests whose model name changes between `unknown-model` and a real model name across scheduled sync, **Sync Cursor Usage Now**, `cli.js flush --source cursor`, `cli.js import`, and archive sync, preserving existing request IDs and preferring real model names over `unknown-model` in both directions.
+- Strip effort suffixes (`-extra-high`, `-xhigh`, `-high`, `-medium`, `-low`, `-minimal`) from `cursor-grok-*` and `grok-*` names while keeping the `cursor-` prefix so Cursor Grok models stay in the Composer family and colour.
+- Add built-in pricing for Grok models (`cursor-grok-4.5`/`4.6`/`4.7` and `-fast`, `grok-4.3`, `grok-build-0.1`, `grok-4`, `grok-4-fast`, `grok-4.1-fast`, `grok-code-fast-1`, `grok-3`, `grok-3-fast`, `grok-3-mini`) and common Cursor/OpenAI models (`composer-1.5`, `gpt-5-mini`, `gpt-4.1`, `gpt-4.1-mini`, `o4-mini`).
+- Add a GitHub Actions release workflow (`.github/workflows/release.yml`) to build, verify, and publish packaged `.vsix` assets and `SHA256SUMS.txt` on `v*` tags.
+
 ## 1.4.0 — 2026-12-09
 
 - Add opt-in read-only sync from `cursor-usage-monitor`'s ledger (`~/.cursor-usage-monitor/usage.json`) via machine-scoped settings (`cursorSyncEnabled`, default `false`; `cursorSyncIntervalHours`, default `24`, range `0`–`168`; `cursorMonitorHome`), command **Sync Cursor Usage Now** (`agyTokenTracker.syncCursor`), and CLI `flush --source cursor` / `--cursor-monitor-home`.

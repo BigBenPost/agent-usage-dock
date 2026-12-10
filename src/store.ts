@@ -4,7 +4,7 @@ import { archiveDir, backupDir, currentArchiveFile, dailyBackup, loadArchive, sa
 import { acquireFileLock } from './fileLock';
 import { Fence, fileStamp, publishPrivateFile, sweepOncePerProcess, tightenOwnedPath } from './privateFiles';
 import { aggregate, canonicalRecords, isUsageRecord, joinBaseline, LegacyBaseline, mergeLegacy, preferredRecord, pruneCoveredLegacy, sameAccounting, sameRecord, splitBaseline, usageRecordProblem } from './reconcile';
-import { cursorDailyRecords, CursorMatcher, isCursorDailyId, isCursorLedger, parseCursorLedger, shiftDay } from './cursorLedger';
+import { cursorDailyRecords, CursorMatcher, isCursorDailyId, isCursorLedger, orderCursorIncoming, parseCursorLedger, shiftDay } from './cursorLedger';
 import { isByModel, isDay, isDays, isLegacy, isSessionTotal, isSessionTotals, isTime } from './validation';
 import { FileState, safeModel } from './collectors/lines';
 import { DayRecord, SessionRecord, Source, UsageRecord } from './types';
@@ -148,8 +148,8 @@ export function mergeData(base: StoreData, other: StoreData): StoreData {
   }
   const cursorDailyCutoff = earliestOtherCursorEventDay ? shiftDay(earliestOtherCursorEventDay, -1) : undefined;
   const cursor = new CursorMatcher(out.records);
-  // Attribute known sessions before anonymous copies can consume their matching slots.
-  for (const rec of incomingValues.sort((a, b) => Number(!a.session) - Number(!b.session))) {
+  // Attribute real model names and known sessions before placeholders or anonymous copies can consume their matching slots.
+  for (const rec of orderCursorIncoming(incomingValues)) {
     if (rec.source === 'cursor' && isCursorDailyId(rec.id)) {
       if (heldCursorEventDays.has(rec.day)) continue;
       if (cursorDailyCutoff !== undefined) {

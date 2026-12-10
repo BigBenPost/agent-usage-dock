@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs';
 import type { FileState } from './collectors/lines';
-import { cursorDailyRecords, CursorMatcher, parseCursorLedger, type ParsedCursorLedger } from './cursorLedger';
+import { cursorDailyRecords, CursorMatcher, orderCursorIncoming, parseCursorLedger, type ParsedCursorLedger } from './cursorLedger';
 import { cursorLedgerFile } from './paths';
 import type { CursorSyncState, StoreData } from './store';
 import type { UsageRecord } from './types';
@@ -156,7 +156,7 @@ export async function prepareCursorSync(
 export function buildCursorIncomingRecords(parsed: ParsedCursorLedger, heldRecords: Record<string, UsageRecord>): UsageRecord[] {
   const matcher = new CursorMatcher(heldRecords);
   const events: UsageRecord[] = [];
-  for (const rec of [...parsed.events].sort((a, b) => Number(!a.session) - Number(!b.session))) {
+  for (const rec of orderCursorIncoming(parsed.events)) {
     const id = matcher.slot(rec);
     events.push(id === rec.id ? rec : { ...rec, id });
   }
