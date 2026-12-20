@@ -50,7 +50,7 @@ test('each day keeps its tokens per model and per tool, for models with a price 
   const day = s.days.find((d) => d.day === '2026-10-19')!;
   assert.equal(day.tokensTotal, 6e6);
   assert.deepEqual(day.tokensByModel, { [modelKey('antigravity', 'm-a')]: 1e6, [modelKey('antigravity', 'mystery-unpriced')]: 2e6, [modelKey('claude', 'm-c')]: 3e6 });
-  assert.deepEqual({ ...day.tokensBySource }, { antigravity: 3e6, dsh: 0, claude: 3e6, codex: 0, cursor: 0 });
+  assert.deepEqual({ ...day.tokensBySource }, { antigravity: 3e6, dsh: 0, claude: 3e6, codex: 0, opencode: 0, cursor: 0 });
   assert.deepEqual(day.byModel, { [modelKey('antigravity', 'm-a')]: 1, [modelKey('claude', 'm-c')]: 3 }, 'the cost keeps leaving out what has no price');
 });
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { threadId } from 'worker_threads';
 import { Fence, lostLock, privateDirectory } from './privateFiles';
 
 /** A lock folder touched this recently belongs to a live writer, whatever the process table says. */
@@ -26,6 +27,18 @@ function processAlive(token?: string): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
 }
 
+async function rmWithRetry(target: string): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await fs.rm(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!isWindowsPermissionError(error as NodeJS.ErrnoException) || attempt === 4) return;
+      await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+}
+
 /**
  * Waits for the lock on `file`, a folder next to it. `owner` holds `<pid>-<uuid>` and is the only file older releases read; `info`
  * adds the host, so a lock left on a shared drive by another machine is not judged by this machine's process table.
@@ -36,7 +49,7 @@ export async function acquireFileLock(file: string, options: { waitMs?: number }
   const dir = `${file}.lock`;
   const owner = path.join(dir, 'owner');
   const info = path.join(dir, 'info');
-  const token = `${process.pid}-${randomUUID()}`;
+  const token = `${process.pid}-${threadId}-${randomUUID()}`;
   await privateDirectory(path.dirname(dir));
   const readText = (target: string) => fs.readFile(target, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
@@ -71,7 +84,7 @@ export async function acquireFileLock(file: string, options: { waitMs?: number }
       return {
         release: async () => {
           clearInterval(beat);
-          if (await held()) await fs.rm(dir, { recursive: true, force: true });
+          if (await held()) await rmWithRetry(dir);
         },
         assertHeld: Object.assign(async () => {
           if (!(await held())) throw lostLock(file);

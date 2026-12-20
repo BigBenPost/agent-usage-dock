@@ -4,8 +4,9 @@ import * as path from 'path';
 import { ANTIGRAVITY_BRAIN_ROOT, ANTIGRAVITY_CONVERSATIONS_ROOT, ANTIGRAVITY_DB_PATH } from '../paths';
 import { isUsageRecord } from '../reconcile';
 import { SOURCE_LABELS, UsageRecord } from '../types';
-import { dayOfMs, describe, entryKind, FileState, isGone, LineScanOptions, MAX_SKIPPED_SAMPLES, num, readNewLines, realFirst, safeModel, skippedProblem, skippedSamples, timestampMs, utcDay } from './lines';
+import { dayOfMs, describe, entryKind, FileState, isCallbackError, isGone, LineScanOptions, markCallbackError, MAX_SKIPPED_SAMPLES, num, readNewLines, realFirst, safeModel, skippedProblem, skippedSamples, timestampMs, utcDay } from './lines';
 import { SqliteSession } from './sqlite';
+import { isStoreAccessError } from '../db';
 import { isCount } from '../validation';
 
 export interface AntigravityMeta {
@@ -35,7 +36,7 @@ const nonEmpty = (value: unknown): string | undefined => {
 
 /**
  * Loads conversation metadata (title, project directory, last modified time) from Google Antigravity's
- * conversation_summaries.db, with node:sqlite when the runtime has it and the sqlite3 CLI otherwise. The result is kept in
+ * conversation_summaries.db via `node:sqlite`. The result is kept in
  * memory per file revision, so an unchanged database is not queried again. Treat the returned map as read-only.
  */
 export async function loadConversationMetadata(dbPath = ANTIGRAVITY_DB_PATH, session?: SqliteSession): Promise<Map<string, AntigravityMeta>> {
@@ -58,15 +59,16 @@ export async function loadConversationMetadata(dbPath = ANTIGRAVITY_DB_PATH, ses
       try {
         const parsed = JSON.parse(uris);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const rawUri = String(parsed[0]);
-          project = nonEmpty(path.basename(rawUri.replace(/^file:\/\//, '')));
+          const rawUri = String(parsed[0]).replace(/^file:\/\//, '');
+          let decoded = rawUri;
+          try { decoded = decodeURIComponent(rawUri); } catch { /* keep raw if malformed percent escape */ }
+          project = nonEmpty(path.basename(decoded));
         }
       } catch {
         // invalid JSON in workspace_uris
       }
       map.set(id, { title: nonEmpty(row.title), project, lastModifiedMs: Date.parse(lastMod) || 0 });
     }
-    if ((await databaseRevision(dbPath)).key !== revision.key) throw new Error('Conversation metadata changed during collection');
     metadataCache.set(dbPath, { key: revision.key, time: revision.time, map });
     return map;
   } catch {
@@ -303,11 +305,26 @@ export async function listAntigravityConversationDbs(conversationsRoot = ANTIGRA
   return out;
 }
 
+interface IdentityIndex {
+  byPath: Map<string, [string, FileState]>;
+  byIdentity: Map<string, [string, FileState]>;
+}
+
+function buildIdentityIndex(known: Record<string, FileState>): IdentityIndex {
+  const byPath = new Map<string, [string, FileState]>();
+  const byIdentity = new Map<string, [string, FileState]>();
+  for (const [name, state] of Object.entries(known)) {
+    if (!byPath.has(name)) byPath.set(name, [name, state]);
+    if (state.identity && !byIdentity.has(state.identity)) byIdentity.set(state.identity, [name, state]);
+  }
+  return { byPath, byIdentity };
+}
+
 /** A moved log keeps its stored session; a symlink's spelling is never its initial identity. */
-async function conversationIdentity(file: string, known: Record<string, FileState>, database: boolean): Promise<string> {
-  const stat = await fs.stat(file);
-  const identity = `${stat.dev}:${stat.ino}`;
-  const prior = Object.entries(known).find(([name, state]) => name === file || state.identity === identity);
+async function conversationIdentity(file: string, index: IdentityIndex, database: boolean): Promise<string> {
+  const stat = await fs.stat(file, { bigint: true });
+  const identity = stat.ino === 0n ? undefined : `${stat.dev}:${stat.ino}`;
+  const prior = index.byPath.get(file) ?? (identity ? index.byIdentity.get(identity) : undefined);
   if (prior?.[1].session) return prior[1].session;
   const real = await fs.realpath(file);
   const original = prior?.[0] ?? real;
@@ -381,7 +398,11 @@ export async function scanAntigravity(
   emit: (rec: UsageRecord) => void,
   problems: string[] = [],
   conversationsRoot?: string,
-  options: LineScanOptions & { identityFiles?: Record<string, FileState>; onMetadata?: (map: Map<string, AntigravityMeta>, updatedAt: number) => void } = {},
+  options: LineScanOptions & {
+    identityFiles?: Record<string, FileState>;
+    onMetadata?: (map: Map<string, AntigravityMeta>, updatedAt: number) => void;
+    onUnitComplete?: () => Promise<void> | void;
+  } = {},
 ): Promise<number> {
   const resolvedConvRoot = conversationsRoot ?? path.join(path.dirname(brainRoot), 'conversations');
   const label = SOURCE_LABELS.antigravity;
@@ -389,7 +410,8 @@ export async function scanAntigravity(
   const transcripts = await listAntigravityTranscripts(brainRoot, problems);
   const conversationDbs = await listAntigravityConversationDbs(resolvedConvRoot, problems);
   const identities = { ...options.identityFiles, ...files };
-  const session = new SqliteSession('auto', options.signal);
+  const identityIndex = buildIdentityIndex(identities);
+  const session = new SqliteSession(options.signal);
   try {
     const metaMap = await loadConversationMetadata(dbPath, session).catch(err => { problems.push(String(err)); return new Map<string, AntigravityMeta>(); });
     const metadata = metadataCache.get(dbPath);
@@ -405,7 +427,7 @@ export async function scanAntigravity(
     for (const file of transcripts) {
       options.signal?.throwIfAborted();
       try {
-        const cid = await conversationIdentity(file, identities, false);
+        const cid = await conversationIdentity(file, identityIndex, false);
         const meta = metaMap.get(cid);
         const state = await readNewLines(file, files[file], (line, s) => {
           if (line.includes('<USER_SETTINGS_CHANGE>') && line.includes('Model Selection')) {
@@ -426,45 +448,71 @@ export async function scanAntigravity(
           changed++;
         }
       } catch (err) {
-        if (options.signal?.aborted) throw err;
+        if (options.signal?.aborted || isStoreAccessError(err) || isCallbackError(err)) throw err;
         problems.push(`cannot read Antigravity transcript ${file}: ${err instanceof Error ? err.message : String(err)}`);
       }
       const skipped = skippedProblem(label, file, files[file]?.skipped);
       if (skipped) problems.push(skipped);
+      if (options.onUnitComplete) {
+        try { await options.onUnitComplete(); }
+        catch (err) { throw markCallbackError(err); }
+      }
     }
 
     // 2. Scan historical and current conversation database files
     for (const dbFile of conversationDbs) {
       options.signal?.throwIfAborted();
       try {
-        const st = await fs.stat(dbFile);
-        const cid = await conversationIdentity(dbFile, identities, true);
+        const st = await fs.stat(dbFile, { bigint: true });
+        const dbIdentity = st.ino === 0n ? undefined : `${st.dev}:${st.ino}`;
+        const cid = await conversationIdentity(dbFile, identityIndex, true);
         const revision = await databaseRevision(dbFile);
         const state = files[dbFile];
         const interval = fullPassInterval(dbFile);
-        if (state && state.fingerprint === revision.key && (!options.strict || state.strictRead) && Date.now() - (state.lastFullScan ?? 0) < interval) {
+        const sameIdent = !dbIdentity || !state?.identity || state.identity === dbIdentity;
+        if (state && sameIdent && state.fingerprint === revision.key && (!options.strict || state.strictRead)) {
           const skipped = skippedProblem(label, dbFile, state.skipped, 'step');
           if (skipped) problems.push(skipped);
-          continue; // Unchanged database file
+          continue; // Unchanged database file settled for this revision (C4)
         }
 
-        const full = options.strict || !state?.fingerprint?.endsWith(`:${PARSER_VERSION}`) || !state.lastFullScan || Date.now() - state.lastFullScan > interval;
+        // C6: a corrupt stored count above the sample cap must not be trusted for incremental arithmetic;
+        // a full pass recounts the skipped steps exactly instead of inflating the count forever.
+        const declaredSkipped = Number.isSafeInteger(state?.skipped?.count) ? state.skipped!.count! : 0;
+        const full = options.strict || !sameIdent || !state?.fingerprint?.endsWith(`:${PARSER_VERSION}`) || !state.lastFullScan || Date.now() - state.lastFullScan > interval || declaredSkipped > MAX_SKIPPED_SAMPLES;
         const windowStart = full ? -1 : Math.max(-1, (state.dbCursor ?? 0) - 256);
         const { records, skipped, last } = await readConversationDbRecords(dbFile, metaMap, windowStart, { session, strict: options.strict, conversationId: cid });
         if (options.strict && (await databaseRevision(dbFile)).key !== revision.key) throw new Error('Conversation database changed during flush');
         for (const rec of records) emit(rec);
         const earlier = full ? [] : skippedSamples(state.skipped);
         const kept = earlier.filter(sample => sample.offset <= windowStart);
-        const count = (full ? 0 : Math.max(0, (Number.isSafeInteger(state.skipped?.count) ? state.skipped!.count : 0) - (earlier.length - kept.length))) + skipped.length;
-        const next: FileState = { session: cid, identity: `${st.dev}:${st.ino}`, size: st.size, mtimeMs: revision.time, offset: st.size, fingerprint: revision.key, strictRead: options.strict, dbCursor: Math.max(state?.dbCursor ?? -1, last), lastFullScan: full ? Date.now() : state.lastFullScan };
-        if (count) next.skipped = { count, samples: [...kept, ...skipped].slice(0, MAX_SKIPPED_SAMPLES) };
+        const newUnique = skipped.filter(s => !kept.some(k => k.offset === s.offset));
+        const priorTotal = windowStart < 0 ? 0 : declaredSkipped;
+        const droppedEarlier = earlier.length - kept.length;
+        const count = full || windowStart < 0 ? skipped.length : Math.max(kept.length + newUnique.length, priorTotal - droppedEarlier + newUnique.length);
+        const next: FileState = {
+          session: cid,
+          ...(dbIdentity ? { identity: dbIdentity } : {}),
+          size: Number(st.size),
+          mtimeMs: revision.time,
+          offset: Number(st.size),
+          fingerprint: revision.key,
+          strictRead: options.strict,
+          dbCursor: full ? last : Math.max(state?.dbCursor ?? -1, last),
+          lastFullScan: full ? Date.now() : state.lastFullScan,
+        };
+        if (count) next.skipped = { count, samples: [...kept, ...newUnique].slice(0, MAX_SKIPPED_SAMPLES) };
         files[dbFile] = next;
         changed++;
         const reported = skippedProblem(label, dbFile, next.skipped, 'step');
         if (reported) problems.push(reported);
       } catch (err) {
-        if (options.signal?.aborted) throw err;
+        if (options.signal?.aborted || isStoreAccessError(err) || isCallbackError(err)) throw err;
         problems.push(`cannot read Antigravity conversation DB ${dbFile}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (options.onUnitComplete) {
+        try { await options.onUnitComplete(); }
+        catch (err) { throw markCallbackError(err); }
       }
     }
 
@@ -475,8 +523,11 @@ export async function scanAntigravity(
 }
 
 async function databaseRevision(file: string): Promise<{ key: string; time: number }> {
-  const db = await fs.stat(file);
+  const db = await fs.stat(file, { bigint: true });
   const home = await fs.realpath(file).catch(() => file);
-  const wal = await fs.stat(home + '-wal').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return undefined; throw e; });
-  return { key: [db.ino, db.size, db.mtimeMs, db.ctimeMs, wal?.ino, wal?.size, wal?.mtimeMs, wal?.ctimeMs, PARSER_VERSION].join(':'), time: Math.max(db.mtimeMs, db.ctimeMs, wal?.mtimeMs ?? 0, wal?.ctimeMs ?? 0) };
+  const wal = await fs.stat(home + '-wal', { bigint: true }).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return undefined; throw e; });
+  return {
+    key: [db.ino, db.size, db.mtimeMs, db.ctimeMs, wal?.ino, wal?.size, wal?.mtimeMs, wal?.ctimeMs, PARSER_VERSION].join(':'),
+    time: Math.max(Number(db.mtimeMs), Number(db.ctimeMs), wal ? Number(wal.mtimeMs) : 0, wal ? Number(wal.ctimeMs) : 0),
+  };
 }

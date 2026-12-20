@@ -30,32 +30,32 @@ const bucket = (store: UsageStore, day = '2026-10-21', model = 'gemini-1.5-flash
 
 test('streamed copies of a message count once, with the largest output', async () => {
   const { store } = await newStore();
-  assert.equal(store.add(rec('m1', 10)), true);
-  assert.equal(store.add(rec('m1', 50)), true);
-  assert.equal(store.add(rec('m1', 20)), false);
-  assert.equal(store.add(rec('m1', 50)), false);
+  assert.equal(store.add(rec('antigravity:m1', 10)), true);
+  assert.equal(store.add(rec('antigravity:m1', 50)), true);
+  assert.equal(store.add(rec('antigravity:m1', 20)), false);
+  assert.equal(store.add(rec('antigravity:m1', 50)), false);
   assert.deepEqual(bucket(store), { requests: 1, input: 1, cacheRead: 100, cacheWrite: 0, cacheWrite1h: 10, output: 50 });
 });
 
 test('a late final version updates a request without counting it twice', async () => {
   const { store } = await newStore();
-  store.add(rec('m1', 50));
-  assert.equal(store.add(rec('m1', 80)), true);
+  store.add(rec('antigravity:m1', 50));
+  assert.equal(store.add(rec('antigravity:m1', 80)), true);
   assert.equal(bucket(store)?.output, 80);
   assert.equal(bucket(store)?.requests, 1);
 });
 
 test('old records are imported and their identities remain durable', async () => {
   const { store } = await newStore();
-  assert.equal(store.add(rec('old', 5, { day: '2026-08-01' })), true);
-  store.add(rec('m1', 5, { day: '2026-10-01' }));
-  assert.deepEqual(Object.keys(store.data.records).sort(), ['m1', 'old']);
+  assert.equal(store.add(rec('antigravity:old', 5, { day: '2026-08-01' })), true);
+  store.add(rec('antigravity:m1', 5, { day: '2026-10-01' }));
+  assert.deepEqual(Object.keys(store.data.records).sort(), ['antigravity:m1', 'antigravity:old']);
   assert.equal(bucket(store, '2026-10-01')?.output, 5);
 });
 
 test('store survives a save/load round trip', async () => {
   const { store, file } = await newStore();
-  store.add(rec('m1', 5));
+  store.add(rec('antigravity:m1', 5));
   store.data.files['/x.jsonl'] = { size: 3, mtimeMs: 4, offset: 3, model: 'gpt-6.1-sol' };
   await store.save();
   const loaded = await UsageStore.load(file);
@@ -120,9 +120,9 @@ test('pricing ignores invalid override values', () => {
 
 test('summary prices only the current UTC month and lists unpriced models', async () => {
   const { store } = await newStore();
-  store.add(rec('a', 1e6, { tokens: tokens({ output: 1e6 }) }));
-  store.add(rec('b', 1e6, { day: '2026-09-30', tokens: tokens({ output: 1e6 }) }));
-  store.add(rec('c', 1e6, { source: 'antigravity', model: 'mystery-model', tokens: tokens({ output: 1e6 }) }));
+  store.add(rec('antigravity:a', 1e6, { tokens: tokens({ output: 1e6 }) }));
+  store.add(rec('antigravity:b', 1e6, { day: '2026-09-30', tokens: tokens({ output: 1e6 }) }));
+  store.add(rec('antigravity:c', 1e6, { source: 'antigravity', model: 'mystery-model', tokens: tokens({ output: 1e6 }) }));
   const s = summarize(store.data, new Pricing(), NOW);
   assert.equal(s.month, '2026-10');
   assert.equal(s.dayOfMonth, 21);
@@ -207,9 +207,9 @@ test('sessions total each session per day and model, alongside the day totals', 
 test('a streamed message that grows replaces itself in its session instead of adding', async () => {
   const { store } = await newStore();
   const at = '2026-10-21T09:00:00Z';
-  store.add(inSession('s1', at, 10, { id: 'm1' }));
-  store.add(inSession('s1', at, 50, { id: 'm1' }));
-  store.add(inSession('s1', at, 20, { id: 'm1' }));
+  store.add(inSession('s1', at, 10, { id: 'antigravity:m1' }));
+  store.add(inSession('s1', at, 50, { id: 'antigravity:m1' }));
+  store.add(inSession('s1', at, 20, { id: 'antigravity:m1' }));
   const b = store.data.sessions?.['antigravity:s1']?.days['2026-10-21']?.['gemini-1.5-flash'];
   assert.equal(b?.requests, 1);
   assert.equal(b?.output, 50);
@@ -217,7 +217,7 @@ test('a streamed message that grows replaces itself in its session instead of ad
 
 test('requests without a session count in the day totals only', async () => {
   const { store } = await newStore();
-  store.add(rec('m1', 5));
+  store.add(rec('antigravity:m1', 5));
   assert.deepEqual(store.data.sessions, {});
   assert.equal(bucket(store)?.requests, 1);
 });
@@ -248,7 +248,7 @@ test('summary lists the month\'s sessions by cost and reports what no session co
   store.add(inSession('dear', '2026-10-21T09:00:00Z', M));
   store.add(inSession('old', '2026-09-30T09:00:00Z', M, { day: '2026-09-30' }));
   store.add(inSession('mixed', '2026-10-21T10:00:00Z', M, { model: 'mystery-model' }));
-  store.add(rec('loose', M, { tokens: tokens({ output: M }) }));
+  store.add(rec('antigravity:loose', M, { tokens: tokens({ output: M }) }));
   const s = summarize(store.data, new Pricing(), NOW);
   const out = new Pricing().rateFor('gemini-1.5-flash')?.output ?? 0.3;
   assert.deepEqual(s.sessions.map((r) => r.id), ['dear', 'cheap', 'mixed']);
@@ -264,7 +264,7 @@ test('summary lists the month\'s sessions by cost and reports what no session co
 test('summary reports no unattributed figure while sessions are untracked', async () => {
   const { store } = await newStore();
   delete store.data.sessions;
-  store.add(rec('m1', 5));
+  store.add(rec('antigravity:m1', 5));
   delete store.data.sessions;
   const s = summarize(store.data, new Pricing(), NOW);
   assert.deepEqual(s.sessions, []);
@@ -280,7 +280,7 @@ test('formatSpan stays compact', () => {
 
 test('a record whose model is __proto__ cannot poison Object.prototype, and is counted as unknown-model', async () => {
   const { store } = await newStore();
-  assert.equal(store.add(rec('m-proto', 5, { model: '__proto__' })), true);
+  assert.equal(store.add(rec('antigravity:m-proto', 5, { model: '__proto__' })), true);
   assert.equal(({} as Record<string, unknown>).input, undefined);
   assert.equal(({} as Record<string, unknown>).requests, undefined);
   assert.equal(bucket(store, '2026-10-21', 'unknown-model')?.requests, 1);

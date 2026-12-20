@@ -23,10 +23,10 @@ test('Antigravity metadata merges independently of counter provenance in either 
 });
 
 test('the newest session metadata overrides stale unique imported requests, including explicit clears', () => {
-  const stale = { ...record('later-request', undefined, 'Zulu', 'old'), ts: 1794823300000 };
+  const stale = { ...record('antigravity:later-request', undefined, 'Zulu', 'old'), ts: 1794823300000 };
   for (const [title, project] of [['Alpha', 'new'], [undefined, undefined]]) {
-    const current = record('carrier', 2, title, project);
-    for (const records of [{ current, stale }, { stale, current }]) {
+    const current = record('antigravity:carrier', 2, title, project);
+    for (const records of [{ [current.id]: current, [stale.id]: stale }, { [stale.id]: stale, [current.id]: current }]) {
       const facts = aggregate(records);
       const session = facts.sessions['antigravity:s'];
       assert.equal(session.title, title);
@@ -37,13 +37,13 @@ test('the newest session metadata overrides stale unique imported requests, incl
 });
 
 test('Antigravity metadata evidence is optional for old records and validated on new records', () => {
-  assert.equal(isUsageRecord(record('r', undefined), 'r'), true);
-  assert.equal(isUsageRecord(record('r', 0), 'r'), true);
+  assert.equal(isUsageRecord(record('antigravity:r', undefined), 'antigravity:r'), true);
+  assert.equal(isUsageRecord(record('antigravity:r', 0), 'antigravity:r'), true);
   for (const at of [-1, NaN, Infinity, 253402300800000, 'today', {}]) {
-    const invalid = record('r', undefined);
+    const invalid = record('antigravity:r', undefined);
     (invalid.evidence as any).antigravityMetadataAt = at;
-    assert.equal(isUsageRecord(invalid, 'r'), false);
+    assert.equal(isUsageRecord(invalid, 'antigravity:r'), false);
   }
-  const other = { ...record('r', 1), source: 'claude' as const };
-  assert.equal(isUsageRecord(other, 'r'), false);
+  const other = { ...record('antigravity:r', 1), source: 'claude' as const };
+  assert.equal(isUsageRecord(other, 'antigravity:r'), false);
 });

@@ -6,7 +6,7 @@ const shades = (name: string): string =>
 const slices = (name: string): string =>
   [`.slice.${name} { fill: var(--${name}); }`, ...SHADE_MIXES.map((mix, i) => `.slice.${name}.s${i + 1} { fill: color-mix(in srgb, var(--${name}) ${mix}); }`)].join('\n  ');
 const FAMILIES = ['gemini', 'opus', 'gpt', 'deepseek', 'composer', 'unknown'];
-const SOURCES = ['antigravity', 'dsh', 'claude', 'codex', 'cursor'];
+const SOURCES = ['antigravity', 'dsh', 'claude', 'codex', 'opencode', 'cursor'];
 
 export const STYLE = `
   *, *::before, *::after { box-sizing: border-box; }
@@ -17,7 +17,7 @@ export const STYLE = `
     --edge: rgba(255, 255, 255, 0.75); --hair: rgba(20, 24, 32, 0.07); --hair-2: rgba(20, 24, 32, 0.15);
     --ink: #141820; --ink-2: #565d6b; --muted: #5d6573;
     --gemini: #8e44ad; --opus: #d4683a; --gpt: #7f79a1; --deepseek: #4d6bfe; --composer: #2f8f83; --unknown: #8c8981; --positive: #1b7340;
-    --antigravity: var(--gemini); --dsh: var(--deepseek); --claude: var(--opus); --codex: var(--gpt); --cursor: var(--composer); --accent: #141820;
+    --antigravity: var(--gemini); --dsh: var(--deepseek); --claude: var(--opus); --codex: var(--gpt); --cursor: var(--composer); --opencode: #b83d7a; --accent: #141820;
     --meter-grad: none; --meter-glow: none; --seg-sheen: none;
     --track: rgba(20, 24, 32, 0.07); --track-warn: #f6e7c4; --track-crit: #f3d6d6;
     --warning: #e0a019; --critical: #d03b3b; --warn-ink: #8a5a00; --banner: rgba(255, 240, 205, 0.75);
@@ -35,7 +35,7 @@ export const STYLE = `
     --edge: rgba(255, 255, 255, 0.08); --hair: rgba(255, 255, 255, 0.08); --hair-2: rgba(255, 255, 255, 0.16);
     --ink: #f4f2ff; --ink-2: #a9a6b8; --muted: #a19db1;
     --gemini: #c49bff; --opus: #ff8a5c; --gpt: #b0a9c9; --deepseek: #6580ff; --composer: #5cc6b6; --unknown: #8c8981; --positive: #6ee7b7;
-    --antigravity: var(--gemini); --dsh: var(--deepseek); --claude: var(--opus); --codex: var(--gpt); --cursor: var(--composer); --accent: #c4b5ff;
+    --antigravity: var(--gemini); --dsh: var(--deepseek); --claude: var(--opus); --codex: var(--gpt); --cursor: var(--composer); --opencode: #ff9ecb; --accent: #c4b5ff;
     --meter-grad: linear-gradient(90deg, #7c9cff, #c49bff); --meter-glow: 0 0 10px rgba(196, 155, 255, 0.55); --seg-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0) 70%);
     --track: rgba(255, 255, 255, 0.08); --track-warn: #3a2f10; --track-crit: #3d1f1f;
     --warning: #ffc069; --critical: #ff6b7a; --warn-ink: #ffc069; --banner: rgba(255, 192, 105, 0.12);
@@ -209,7 +209,11 @@ export const STYLE = `
   .tile.off b { color: var(--muted); font-weight: 400; }
   .rate-foot { display: block; margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.35; }
   .rate-foot b { color: var(--ink-2); font-weight: 500; }
-  .tiles + .rate-foot { margin-top: 10px; }
+  .tiles + .rate-foot, .tiles + .rate-parts { margin-top: 10px; }
+  .rate-parts > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; color: var(--muted); font-size: 11px; line-height: 1.35; }
+  .rate-parts > summary .rate-foot { margin-top: 0; }
+  .rate-parts-label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); white-space: nowrap; }
+  .rate-parts > summary:hover .rate-parts-label { color: var(--ink); }
   .scard:hover { background: var(--row-hover); border-color: var(--hair-2); }
   .scard.open { background: var(--row-sel); border-color: var(--hair-2); }
   .scard-main { display: block; width: 100%; padding: 14px; background: none; border: 0; text-align: left; cursor: pointer; border-radius: 14px; }
@@ -274,9 +278,9 @@ export const STYLE = `
   .linkbtn:hover { text-decoration: underline; }
   .linkbtn.inline { margin: 0 0 0 6px; }
   details.fold > summary, .diagnostic > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
-  details.fold > summary::-webkit-details-marker, .diagnostic > summary::-webkit-details-marker { display: none; }
-  details.fold > summary::before, .diagnostic > summary::before { content: ''; width: 5px; height: 5px; flex: none; border-right: 1.5px solid var(--ink-2); border-bottom: 1.5px solid var(--ink-2); transform: rotate(-45deg); transition: transform 0.12s; }
-  details.fold[open] > summary::before, .diagnostic[open] > summary::before { transform: rotate(45deg); }
+  details.fold > summary::-webkit-details-marker, .diagnostic > summary::-webkit-details-marker, .rate-parts > summary::-webkit-details-marker { display: none; }
+  details.fold > summary::before, .diagnostic > summary::before, .rate-parts-label::before { content: ''; width: 5px; height: 5px; flex: none; border-right: 1.5px solid var(--ink-2); border-bottom: 1.5px solid var(--ink-2); transform: rotate(-45deg); transition: transform 0.12s; }
+  details.fold[open] > summary::before, .diagnostic[open] > summary::before, .rate-parts[open] .rate-parts-label::before { transform: rotate(45deg); }
   details.fold[open] > summary { margin-bottom: 12px; }
   .collection > summary { flex-wrap: wrap; }
   .health-summary { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 14px; margin-left: auto; font-size: 11px; color: var(--ink-2); }
@@ -362,7 +366,7 @@ export const STYLE = `
     th, td { padding-inline: 5px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    details.fold > summary::before, .diagnostic > summary::before { transition: none; }
+    details.fold > summary::before, .diagnostic > summary::before, .rate-parts-label::before { transition: none; }
     #scrim, .pop-card { animation: none; }
   }
 

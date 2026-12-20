@@ -136,9 +136,30 @@ function rateFoot(m: ModelGroup): string {
 const costLabel = (cost: number | undefined, unpriced?: boolean, digits = 2): string =>
   cost === undefined ? '<span class="warn">unpriced</span>' : `${usd(cost, digits)}${unpriced ? ' <span class="warn" title="Some token types have no rate">+?</span>' : ''}`;
 
+function visiblePricingParts(parts?: PricingPart[]): PricingPart[] {
+  return (parts ?? []).filter(part => part.tier !== 'fixed' || part.provider);
+}
+
 function pricingParts(parts?: PricingPart[]): string {
-  return (parts ?? []).filter(part => part.tier !== 'fixed' || part.provider).map(part =>
+  return visiblePricingParts(parts).map(part =>
     `<span class="rate-foot">${attr(part.provider ?? 'unknown provider')} · ${esc(part.tier)} · ${count(part.tokens.requests)} req · ${costLabel(part.cost, part.unpriced, 6)}</span>`).join('');
+}
+
+function pricingPartsSummary(parts: PricingPart[]): string {
+  const tiers = new Set(parts.map(part => part.tier));
+  if (tiers.has('peak') && tiers.has('offpeak')) return 'Peak & off-peak';
+  if (tiers.has('offpeak')) return 'Off-peak';
+  if (tiers.has('peak')) return 'Peak';
+  return parts.length === 1 ? 'Route details' : `${parts.length} routes`;
+}
+
+/** Keeps the model card footer on one line by folding route/tier breakdowns behind a disclosure until opened. */
+function modelRateFoot(m: ModelGroup): string {
+  const foot = rateFoot(m);
+  const parts = visiblePricingParts(m.pricingParts);
+  if (!parts.length) return foot;
+  const key = attr(`pricing-parts-${m.model}`);
+  return `<details class="rate-parts" data-key="${key}"><summary data-focus="${key}-toggle">${foot}<span class="rate-parts-label">${esc(pricingPartsSummary(parts))}</span></summary>${pricingParts(parts)}</details>`;
 }
 
 /** `14.25M` with the unit set small in `.cents`, matching the hero figure style. Carries into the next unit (`1.00B`, never `1000.00M`). */
@@ -671,8 +692,7 @@ function modelCards(s: Summary): string {
         <span class="srow1"><i class="dot ${fam}"></i><b class="name" title="${attr(m.names.join(', '))}">${untrusted(modelLabel(m.model))}</b><b class="cost">${costLabel(m.cost, m.unpriced)}</b></span>
         <span class="chips">${m.sources.map((source) => `<span class="chip">${sourceLabel(source)}</span>`).join('')}<span class="chip">${plural(m.tokens.requests, 'request')}</span><span class="chip share"><span class="share-cost" title="Share of the month's estimated cost">${fill(share.cost.fraction)}<span class="v">${share.cost.label}</span></span><span class="share-tokens" title="Share of the month's tokens">${fill(share.tokens.fraction)}<span class="v">${share.tokens.label}</span></span></span></span>
         ${tokenTiles(m)}
-        ${rateFoot(m)}
-        ${pricingParts(m.pricingParts)}
+        ${modelRateFoot(m)}
       </article>`;
   };
   const all = modelsOf(s);
@@ -876,8 +896,8 @@ function renderHealth(s: Summary, cfg: Config, offline = false): string {
         body = `<p class="health-note">Opt-in daily sync from Cursor Usage Monitor is off.${extra}</p>${actions}`;
       } else if (h.status === 'ok') {
         const rows = [
-          sync?.monitorLastFetchAt !== undefined ? `<dt>Monitor last fetch</dt><dd>${esc(stampMs(sync.monitorLastFetchAt))}</dd>` : '',
-          `<dt>Last sync</dt><dd>${esc(stamp(sync?.lastSyncedAt ?? h.succeededAt))}</dd>`,
+          sync?.monitorLastFetchAt !== undefined ? `<dt>Monitor last fetch</dt><dd data-stamp-id="cursor-monitor-fetch">${esc(stampMs(sync.monitorLastFetchAt))}</dd>` : '',
+          `<dt>Last sync</dt><dd data-stamp-id="cursor-last-sync">${esc(stamp(sync?.lastSyncedAt ?? h.succeededAt))}</dd>`,
           `<dt>Cadence</dt><dd>${esc(cursorCadence(cfg.cursorSyncIntervalHours))}</dd>`,
         ].filter(Boolean).join('');
         const accountNote = sync?.accountChangedAt
@@ -895,24 +915,35 @@ function renderHealth(s: Summary, cfg: Config, offline = false): string {
         const actions = offline
           ? ''
           : '<div class="health-actions"><button type="button" class="linkbtn" data-action="sync-cursor" data-focus="cursor-sync-now">Sync now</button></div>';
-        body = `<dl class="health-facts"><dt>Last sync</dt><dd>${esc(stamp(sync?.lastSyncedAt ?? h.succeededAt))}</dd></dl>${h.problems.length ? `<p class="health-issue">${untrusted(h.problems[0])}</p>` : ''}${fold}${actions}`;
+        body = `<dl class="health-facts"><dt>Last sync</dt><dd data-stamp-id="cursor-last-sync">${esc(stamp(sync?.lastSyncedAt ?? h.succeededAt))}</dd></dl>${h.problems.length ? `<p class="health-issue">${untrusted(h.problems[0])}</p>` : ''}${fold}${actions}`;
       }
       return `<article class="mcard source-health"><div class="srow1"><i class="dot ${source}"></i><b class="name">${SOURCE_LABELS[source]}</b><span class="health-badge ${badge}">${stateOf(h, source)}</span></div>${body}</article>`;
     }
     const badge = h?.status === 'ok' ? 'ready' : h?.status === 'incomplete' ? 'attention' : 'pending';
     const facts = h?.status === 'not-found'
       ? `<p class="health-note">No data folder at <code>${untrusted(h.root)}</code>. ${SOURCE_LABELS[source]} is not installed on this machine, or has not run here.</p>`
-      : `<dl class="health-facts"><dt>Last success</dt><dd>${esc(stamp(h?.succeededAt))}</dd></dl>${h?.problems.length ? `<p class="health-issue">${untrusted(h.problems[0])}</p>` : ''}${h?.root ? `<details class="diagnostic" data-key="log-folder-${source}"><summary data-focus="log-folder-${source}-toggle">Log folder</summary><code>${untrusted(h.root)}</code></details>` : ''}`;
+      : `<dl class="health-facts"><dt>Last success</dt><dd data-stamp-id="source-ok-${source}">${esc(stamp(h?.succeededAt))}</dd></dl>${h?.problems.length ? `<p class="health-issue">${untrusted(h.problems[0])}</p>` : ''}${h?.root ? `<details class="diagnostic" data-key="log-folder-${source}"><summary data-focus="log-folder-${source}-toggle">Log folder</summary><code>${untrusted(h.root)}</code></details>` : ''}`;
     return `<article class="mcard source-health"><div class="srow1"><i class="dot ${source}"></i><b class="name">${SOURCE_LABELS[source]}</b><span class="health-badge ${badge}">${stateOf(h, source)}</span></div>${facts}</article>`;
   };
-  const paths = s.storage ? [['Ledger file', s.storage.ledger], ['Archive folder', s.storage.archive]].map(([label, where]) => `<p class="mono"><b>${label}</b> ${untrusted(where)}</p>`).join('') : '';
-  const title = paths ? (problems.length ? 'Storage and issue details' : 'Storage details') : 'Issue details';
-  const storage = paths || problems.length
-    ? `<details class="diagnostic" data-key="storage-details"><summary data-focus="storage-details-toggle">${title}</summary>${paths}${problems.length ? `<ul>${problems.map(p => `<li>${untrusted(p)}</li>`).join('')}</ul>` : ''}</details>`
+  const paths = s.storage
+    ? [['Ledger file', s.storage.ledger], ['Archive folder', s.storage.archive]]
+      .filter(([, where]) => Boolean(where))
+      .map(([label, where]) => `<p class="mono"><b>${label}</b> ${untrusted(where)}</p>`)
+      .join('')
+    : '';
+  const device = s.storage?.deviceId ? `<p class="mono"><b>Device ID</b> ${untrusted(s.storage.deviceId)}</p>` : '';
+  const peers = s.storage?.importedDevices ?? {};
+  const peerCount = (n: number): string => esc(typeof n === 'number' ? count(n) : String(n));
+  const importedPeers = Object.keys(peers).length
+    ? `<p class="mono"><b>Imported devices</b> ${Object.entries(peers).map(([id, peer]) => `${untrusted(id)} (last ${esc(stamp(peer.lastImportedAt))}; +${peerCount(peer.recordsAdded)}; total ${peerCount(peer.totalImported)})`).join('; ')}</p>`
+    : '';
+  const title = paths || device || importedPeers ? (problems.length ? 'Storage and issue details' : 'Storage details') : 'Issue details';
+  const storage = paths || device || importedPeers || problems.length
+    ? `<details class="diagnostic" data-key="storage-details"><summary data-focus="storage-details-toggle">${title}</summary>${paths}${device}${importedPeers}${problems.length ? `<ul>${problems.map(p => `<li>${untrusted(p)}</li>`).join('')}</ul>` : ''}</details>`
     : '';
   return `<details class="card fold collection" data-key="collection-status"><summary data-focus="collection-toggle"><h2 class="eyebrow">Collection status</h2><span class="health-summary">${flag}${chips}</span></summary>
     <div class="mgrid">${sources.map(card).join('')}</div>
-    <div class="collection-foot"><span>Usage since ${esc(since || 'no records yet')}</span><span>Last scan ${esc(stamp(s.health?.attemptedAt))}</span></div>
+    <div class="collection-foot"><span>Usage since ${esc(since || 'no records yet')}</span><span data-stamp-id="last-scan">Last scan ${esc(stamp(s.health?.attemptedAt))}</span></div>
     ${storage}
     ${s.legacyHistory ? '<p class="banner warn">Legacy aggregate history: exact overlap and model attribution cannot be recovered for deleted logs. Surviving pre-migration records consume the preserved baseline; totals may include unverified legacy usage.</p>' : ''}
   </details>`;

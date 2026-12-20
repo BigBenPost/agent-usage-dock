@@ -91,11 +91,11 @@ test('the page shows the plain name, and the ledger keeps the one the tool wrote
   assert.equal(referenceModel('default'), 'cursor-auto');
 });
 
-test('Cursor is the fifth tool: the ledger holds it, nothing scans it, and the name and colour belong to Cursor', () => {
-  assert.deepEqual([...SOURCES], ['antigravity', 'dsh', 'claude', 'codex', 'cursor']);
-  assert.deepEqual([...SCANNED_SOURCES], ['antigravity', 'dsh', 'claude', 'codex']);
+test('Cursor is the one tool with no local scan: the ledger holds it, and the name and colour belong to Cursor', () => {
+  assert.deepEqual([...SOURCES], ['antigravity', 'dsh', 'claude', 'codex', 'opencode', 'cursor']);
+  assert.deepEqual([...SCANNED_SOURCES], ['antigravity', 'dsh', 'claude', 'codex', 'opencode']);
   assert.equal(SOURCE_LABELS.cursor, 'Cursor');
-  assert.deepEqual(SOURCES.map(isScanned), [true, true, true, true, false]);
+  assert.deepEqual(SOURCES.map(isScanned), [true, true, true, true, true, false]);
   const rec: UsageRecord = { id: 'cursor:1', source: 'cursor', day: '2026-11-20', model: 'claude-4.6-opus-high-thinking', tokens: { input: 1, cacheRead: 2, cacheWrite: 3, cacheWrite1h: 0, output: 4 }, session: 'abc123', ts: Date.parse('2026-11-20T10:00:00Z') };
   const { days, sessions } = aggregate({ [rec.id]: rec }, undefined, [], true);
   assert.equal(days['2026-11-20'].cursor!['claude-4.6-opus-high-thinking'].requests, 1, 'the ledger keeps the name the ledger of Cursor gave');

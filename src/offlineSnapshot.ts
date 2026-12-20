@@ -18,6 +18,7 @@ export interface OfflineSnapshotConfig {
   criticalThreshold: number;
   timeZone: DisplayZone;
   dashboardTheme: 'light' | 'dark';
+  cursorSyncIntervalHours?: number;
 }
 
 export interface OfflineSnapshot {
@@ -31,6 +32,7 @@ export interface OfflineSnapshot {
     sessions: Record<string, SessionRecord>;
     firstDay?: string;
     legacy?: LegacyBaseline;
+    legacyHistory?: boolean;
     health?: StoreData['health'];
     sourceHealth?: StoreData['sourceHealth'];
     cursorSync?: StoreData['cursorSync'];
@@ -55,6 +57,7 @@ export function snapshotToConfig(snapshot: OfflineSnapshot): Config {
     pollIntervalSeconds: 60,
     correctionFactor: snapshot.config.correctionFactor,
     rates: snapshot.config.rates,
+    ...(snapshot.config.cursorSyncIntervalHours !== undefined ? { cursorSyncIntervalHours: snapshot.config.cursorSyncIntervalHours } : {}),
   };
 }
 

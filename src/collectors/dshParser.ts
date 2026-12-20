@@ -55,7 +55,7 @@ export class DshParser {
     this.lastSeq = e.seq;
     const d = e.data;
     if (e.type === 'session/end-seed' && d.inherited === true) {
-      this.records = []; this.last = undefined; this.boundary = true;
+      this.records = []; this.last = undefined; this.boundary = true; this.badEnvelope = false;
       return;
     }
     if (e.type === 'request/header') {
@@ -113,7 +113,9 @@ export class DshParser {
 
   finish(): DshResult {
     if (!this.header) throw new DshContentError('Missing DSH session header');
-    if ((this.header.isSeeded && !this.boundary) || this.badEnvelope) throw new DshContentError('Cannot establish complete DSH event/fork boundary');
+    if (this.header.isSeeded && !this.boundary) throw new DshContentError('Cannot establish complete DSH event/fork boundary');
+    // C2: Retain complete calls parsed before a torn tail/envelope error; report problem without discarding valid records.
+    if (this.badEnvelope) this.problems.push('Incomplete DSH event stream (earlier complete calls retained)');
     return { session: this.header.id, records: this.records.map(r => ({ ...r, title: this.title })), problems: this.problems, title: this.title, firstPrompt: this.firstPrompt };
   }
 }

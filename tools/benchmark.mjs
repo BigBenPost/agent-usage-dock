@@ -8,10 +8,10 @@ import { performance } from 'node:perf_hooks';
 
 // Run after npm test. Synthetic inputs only; never opens the user's data roots.
 const require = createRequire(import.meta.url);
-let readNewLines, UsageStore, collectSessionInfos;
+let readNewLines, SqliteUsageStore, collectSessionInfos;
 try {
   ({ readNewLines } = require('../out/src/collectors/lines.js'));
-  ({ UsageStore } = require('../out/src/store.js'));
+  ({ SqliteUsageStore } = require('../out/src/sqliteStore.js'));
   ({ collectSessionInfos } = require('../out/src/offlineExport.js'));
 } catch {
   throw new Error('Run npm test before node tools/benchmark.mjs');
@@ -48,8 +48,9 @@ try {
       state = await readNewLines(file, state, parse);
       const appendMs = elapsed(started), appendBytesRead = bytesRead;
       assert.equal(callbacks, 1);
-      // Existing prefixes are verified to detect rewrite-plus-append without losing accounting corrections.
-      assert.equal(appendBytesRead, initialBytes + Buffer.byteLength('{"tail":true}\n'));
+      // Bounded head+tail window fingerprinting verifies append-only growth in O(1) I/O (<= 8 KiB + new bytes).
+      const newBytes = Buffer.byteLength('{"tail":true}\n');
+      assert.ok(appendBytesRead <= 16_384 + newBytes, `expected bounded append read, got ${appendBytesRead}`);
       // Same-size rewrite must replay; truncation and deletion must not reuse a cursor.
       const handle = await open(file, 'r+');
       await handle.write(Buffer.from('1'), 0, 1, 5); await handle.close();
@@ -63,27 +64,55 @@ try {
       await fs.rm(file);
       await assert.rejects(readNewLines(file, state, parse), { code: 'ENOENT' });
       report.jsonl.push({ initialMiB: mib(initialBytes), coldMs, appendMs, appendBytesRead,
-        verifiedPrefixBytes: initialBytes, newBytes: Buffer.byteLength('{"tail":true}\n'), rewriteMs });
+        verifiedPrefixBytes: Math.min(8192, initialBytes), newBytes, rewriteMs });
     } finally { fs.open = open; }
   }
 
   for (const count of [1_000, 10_000, 50_000]) {
-    const file = path.join(scratch, `ledger-${count}`, 'usage-v3.json');
-    const store = await UsageStore.load(file);
+    const dir = path.join(scratch, `ledger-${count}`);
+    const file = path.join(dir, 'usage.db');
+    const store = await SqliteUsageStore.open(file);
     const records = Array.from({ length: count }, (_, i) => ({ id: `claude:r-${i}`, source: 'claude', session: `s-${Math.floor(i / 10)}`,
       day: '2026-11-16', ts: 1794823200000 + i, model: 'claude-sonnet-5-5',
       tokens: { input: 100, output: 20, cacheRead: 10, cacheWrite: 0, cacheWrite1h: 0 } }));
+    const fileSize = async (target) => fs.stat(target).then(s => s.size, () => 0);
     let started = performance.now();
-    await store.transaction(async checkpoint => { store.addRecords(records); await checkpoint(); await store.archive(); });
+    await store.addRecordsBatch(records);
     const initialWriteMs = elapsed(started);
+    const initialDbBytes = await fileSize(file);
+    const initialWalBytes = await fileSize(`${file}-wal`);
+    store.close();
     started = performance.now();
-    const loaded = await UsageStore.load(file);
+    const summaryLoaded = await SqliteUsageStore.open(file, { resident: 'summary' });
+    const loadSummaryMs = elapsed(started);
+    assert.equal(summaryLoaded.recordCount, count);
+    assert.equal(Object.keys(summaryLoaded.data.records).length, 0);
+    summaryLoaded.close();
+    started = performance.now();
+    const loaded = await SqliteUsageStore.open(file);
     const loadAndAggregateMs = elapsed(started);
-    assert.equal(Object.keys(loaded.data.records).length, count);
+    assert.equal(loaded.recordCount, count);
+    const walBeforeAppend = await fileSize(`${file}-wal`);
     started = performance.now();
-    await loaded.transaction(async checkpoint => { loaded.add({ ...records[0], id: 'claude:appended' }); await checkpoint(); await loaded.archive(); });
-    report.ledger.push({ records: count, initialWriteMs, loadAndAggregateMs, appendTransactionMs: elapsed(started),
-      workingMiB: mib((await fs.stat(file)).size), archiveMiB: mib((await fs.stat(path.join(path.dirname(file), 'archive', 'history-ledger-v3.json'))).size), rssAfterMiB: mib(process.memoryUsage().rss) });
+    await loaded.addRecordsBatch([{ ...records[0], id: 'claude:appended' }]);
+    const appendTransactionMs = elapsed(started);
+    const appendWalBytes = await fileSize(`${file}-wal`);
+    const dbBytes = await fileSize(file);
+    const walDeltaBytes = Math.max(0, appendWalBytes - walBeforeAppend);
+    loaded.close();
+    report.ledger.push({
+      records: count,
+      initialWriteMs,
+      loadSummaryMs,
+      loadAndAggregateMs,
+      appendTransactionMs,
+      dbMiB: mib(dbBytes),
+      walMiB: mib(appendWalBytes),
+      initialAccountedBytes: initialDbBytes + initialWalBytes,
+      accountedAppendBytes: walDeltaBytes,
+      osAppendBytes: walDeltaBytes,
+      rssAfterMiB: mib(process.memoryUsage().rss),
+    });
   }
 
   const claudeHome = path.join(scratch, 'claude');

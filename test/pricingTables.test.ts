@@ -47,6 +47,7 @@ test('no price changed except the Claude rows of the Antigravity table, which no
   const rows = (entries: RateEntry[]) => entries.map(entry => `${keysOf(entry).join(',')}: ${[entry.input, entry.cacheRead, entry.cacheWrite, entry.cacheWrite1h ?? '-', entry.output].join('/')}`);
   assert.deepEqual(rows(ANTHROPIC_RATES), [
     'claude-sonnet-5-5: 2/0.1/2.5/4/10',
+    'claude-fable-5-2,claude-mythos-5-2: 8/0.2/10/16/40',
     'claude-fable-5-1,claude-mythos-5-1: 10/0.25/12.5/20/50',
     'claude-fable-5,claude-mythos-5: 10/1/12.5/20/50',
     'claude-opus-5-5: 4/0.2/5/8/20',
@@ -61,7 +62,7 @@ test('no price changed except the Claude rows of the Antigravity table, which no
     'claude-3-haiku: 0.25/0.025/0.3125/0.5/1.25',
   ]);
   assert.deepEqual(rows(CODEX_RATES), [
-    'gpt-6.2-astra: 8/0.4/10/-/40', 'gpt-6.2-sol: 2/0.1/2.5/-/10', 'gpt-6.1-sol: 2/0.1/2.5/-/10', 'gpt-6.1-terra: 1/0.05/1.25/-/5',
+    'gpt-6.3-astra: 8/0.4/10/-/40', 'gpt-6.2-astra: 8/0.4/10/-/40', 'gpt-6.2-sol: 2/0.1/2.5/-/10', 'gpt-6.1-sol: 2/0.1/2.5/-/10', 'gpt-6.1-terra: 1/0.05/1.25/-/5',
     'gpt-6-astra: 10/1/12.5/-/50', 'gpt-6-sol: 2/0.2/2.5/-/10', 'gpt-6-luna: 0.1/0.01/0.125/-/0.5', 'gpt-5.6-sol: 4/0.4/5/-/20',
     'gpt-5.6-terra: 2/0.2/2.5/-/12', 'gpt-5.6-luna: 0.2/0.02/0.25/-/1.2', 'gpt-5.5-fast: 10/1/10/-/60', 'gpt-5.5: 5/0.5/5/-/30', 'gpt-5.4: 2.5/0.25/2.5/-/15',
     'gpt-5.3-codex: 1.75/0.175/1.75/-/14', 'gpt-5.2,gpt-5.2-codex: 1.75/0.175/1.75/-/14', 'gpt-5,gpt-5-codex,gpt-5.1,gpt-5.1-codex: 1.25/0.125/1.25/-/10',
@@ -82,24 +83,28 @@ test('no price changed except the Claude rows of the Antigravity table, which no
     'grok-3-mini,grok-3-mini-beta: 0.3/0.075/0.3/-/0.5',
   ]);
   assert.deepEqual(rows(DEFAULT_RATES), [
-    'gemini-1.5-flash-8b,gemini-flash-lite,flash_lite,gemini-2.0-flash-lite: 0.0375/0.01/0.0375/-/0.15',
-    'gemini-1.5-flash: 0.075/0.01875/0.075/-/0.3',
-    'gemini-2.0-flash,gemini-2.0-flash-exp,gemini-2.5-flash: 0.1/0.025/0.1/-/0.4',
+    'gemini-1.5-flash-8b,gemini-flash-lite,flash_lite: 0.0375/0.01/0.0375/-/0.15',
+    'gemini-1.5-flash,gemini-2.0-flash-lite: 0.075/0.01875/0.075/-/0.3',
+    'gemini-2.0-flash,gemini-2.0-flash-exp: 0.1/0.025/0.1/-/0.4',
+    'gemini-2.5-flash: 0.3/0.03/0.3/-/2.5',
     'gemini-3.8-flash: 0.75/0.075/0.75/-/3.75',
-    'gemini-1.5-pro,gemini-1.5-pro-exp,gemini-2.5-pro: 1.25/0.3125/1.25/-/5',
+    'gemini-1.5-pro,gemini-1.5-pro-exp: 1.25/0.3125/1.25/-/5',
+    'gemini-2.5-pro: 1.25/0.125/1.25/-/10',
     'gemini-3-pro,gemini-3-pro-preview,gemini-3.1-pro,gemini-3.1-pro-preview: 2/0.2/2/-/12',
     'gemini-3.5-flash: 1.5/0.15/1.5/-/9',
-    'gemini-4-hydrogen,gemini-4-hydrogen-tiered-high: 1.5/0.075/1.5/-/7.5',
-    'gemini-4-neon: 3/0.15/3/-/15',
-    'gemini-4-argon: 2/0.1/2/-/10',
-    'gemini-4-carbon: 4/0.2/4/-/20',
+    'gemini-helium: 1.5/0.075/1.5/-/7.5',
+    'gemini-4-hydrogen,gemini-hydrogen,gemini-4-hydrogen-tiered-high: 1.5/0.075/1.5/-/7.5',
+    'gemini-4-neon,gemini-neon: 3/0.15/3/-/15',
+    'gemini-4-argon,gemini-argon: 2/0.1/2/-/10',
+    'gemini-4-carbon,gemini-carbon: 4/0.2/4/-/20',
     'gemini-1.0-pro: 0.5/0.5/0.5/-/1.5',
     'gpt-4o-mini: 0.15/0.075/0.15/-/0.6',
     'gpt-4.1-mini: 0.4/0.1/0.4/-/1.6',
     'gpt-4.1: 2/0.5/2/-/8',
     'o3-mini,o1-mini: 1.1/0.55/1.1/-/4.4',
     'o4-mini: 1.1/0.275/1.1/-/4.4',
-    'o1,o3: 15/7.5/15/-/60',
+    'o1: 15/7.5/15/-/60',
+    'o3: 2/0.5/2/-/8',
     'gpt-4o: 2.5/1.25/2.5/-/10',
   ]);
 });
@@ -144,16 +149,22 @@ test('a model is priced under every spelling a provider or API gives it', () => 
     assert.deepEqual(rateOf(spelling, 'antigravity'), expected, `${spelling} in Antigravity`);
   }
   for (const spelling of ['gpt-6.2-sol-2026-11-20', 'gpt-6.2-sol-20261120', 'GPT-6.2-Sol', 'gpt-6.2-sol-high']) assert.deepEqual(rateOf(spelling, 'codex'), [2, 0.1, 2.5, 2.5, 10], spelling);
+  for (const spelling of ['gpt-6.3-astra', 'gpt-6.3-astra-high', 'GPT-6.3-Astra', 'gpt-6.3-astra-2026-12-18']) assert.deepEqual(rateOf(spelling, 'codex'), [8, 0.4, 10, 10, 40], spelling);
+  for (const spelling of ['claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5.2']) assert.deepEqual(rateOf(spelling, 'claude'), [8, 0.2, 10, 16, 40], spelling);
   assert.deepEqual(rateOf('gemini-1.5-flash-latest', 'antigravity'), [0.075, 0.01875, 0.075, 0.075, 0.3]);
-  assert.deepEqual(rateOf('models/gemini-2.5-flash', 'antigravity'), [0.1, 0.025, 0.1, 0.1, 0.4]);
-  for (const spelling of ['gemini-4-hydrogen', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-tiered-high', 'GEMINI-4-HYDROGEN-TIERED-HIGH', 'models/gemini-4-hydrogen']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
-  for (const spelling of ['gemini-4-neon', 'gemini-4-neon-xhigh', 'models/gemini-4-neon']) assert.deepEqual(rateOf(spelling, 'antigravity'), [3, 0.15, 3, 3, 15], spelling);
-  for (const spelling of ['gemini-4-argon', 'gemini-4-argon-minimal']) assert.deepEqual(rateOf(spelling, 'antigravity'), [2, 0.1, 2, 2, 10], spelling);
-  for (const spelling of ['gemini-4-carbon', 'gemini-4-carbon-high']) assert.deepEqual(rateOf(spelling, 'antigravity'), [4, 0.2, 4, 4, 20], spelling);
+  assert.deepEqual(rateOf('models/gemini-2.5-flash', 'antigravity'), [0.3, 0.03, 0.3, 0.3, 2.5]);
+  assert.deepEqual(rateOf('models/gemini-2.5-pro', 'antigravity'), [1.25, 0.125, 1.25, 1.25, 10]);
+  assert.deepEqual(rateOf('models/gemini-2.0-flash-lite', 'antigravity'), [0.075, 0.01875, 0.075, 0.075, 0.3]);
+  assert.deepEqual(rateOf('o3', 'antigravity'), [2, 0.5, 2, 2, 8]);
+  for (const spelling of ['gemini-helium', 'gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-minimal', 'models/gemini-helium']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
+  for (const spelling of ['gemini-4-hydrogen', 'gemini-hydrogen', 'gemini-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-tiered-high', 'GEMINI-4-HYDROGEN-TIERED-HIGH', 'models/gemini-4-hydrogen']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
+  for (const spelling of ['gemini-4-neon', 'gemini-neon', 'gemini-neon-medium', 'gemini-4-neon-xhigh', 'models/gemini-4-neon']) assert.deepEqual(rateOf(spelling, 'antigravity'), [3, 0.15, 3, 3, 15], spelling);
+  for (const spelling of ['gemini-4-argon', 'gemini-argon', 'gemini-4-argon-minimal']) assert.deepEqual(rateOf(spelling, 'antigravity'), [2, 0.1, 2, 2, 10], spelling);
+  for (const spelling of ['gemini-4-carbon', 'gemini-carbon', 'gemini-4-carbon-high']) assert.deepEqual(rateOf(spelling, 'antigravity'), [4, 0.2, 4, 4, 20], spelling);
 });
 
 test('spellings that name no priced model stay unpriced', () => {
-  for (const [model, source] of [['claude-opus-4-10', 'claude'], ['claude-fable-5-2', 'claude'], ['claude-opus-4-20', 'claude'], ['gpt-99-unlisted', 'codex'], ['gemini-2.5-flash-lite', 'antigravity'], ['gpt-oss-120b', 'antigravity'], ['mystery-model', 'claude']] as const) {
+  for (const [model, source] of [['claude-opus-4-10', 'claude'], ['claude-fable-5-9', 'claude'], ['claude-opus-4-20', 'claude'], ['gpt-99-unlisted', 'codex'], ['gemini-2.5-flash-lite', 'antigravity'], ['gpt-oss-120b', 'antigravity'], ['mystery-model', 'claude']] as const) {
     assert.equal(new Pricing().rateFor(model, source), undefined, model);
   }
 });

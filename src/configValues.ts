@@ -19,6 +19,8 @@ export function normalizeConfig(raw: Record<string, unknown>): Config {
     antigravityEnabled: raw.antigravityEnabled !== false,
     claudeEnabled: raw.claudeEnabled !== false,
     codexEnabled: raw.codexEnabled !== false,
+    opencodeEnabled: raw.opencodeEnabled !== false,
+    opencodeHome: typeof raw.opencodeHome === 'string' ? raw.opencodeHome : '',
     dshEnabled: raw.dshEnabled !== false,
     dshHome: typeof raw.dshHome === 'string' ? raw.dshHome : '',
     claudeHome: typeof raw.claudeHome === 'string' ? raw.claudeHome : '',

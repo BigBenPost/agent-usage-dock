@@ -32,6 +32,7 @@ function run(script: string, args: string[], env: NodeJS.ProcessEnv, cwd?: strin
 const SENTINELS = {
   HOME: '/sentinel/home',
   USERPROFILE: '/sentinel/home',
+  AGENT_USAGE_DOCK_HOME: '/sentinel/dock',
   AGY_TOKEN_TRACKER_HOME: '/sentinel/tracker',
   AGY_TOKEN_MONITOR_HOME: '/sentinel/monitor',
   AGY_SQLITE3: '/sentinel/sqlite3',
@@ -41,6 +42,9 @@ const SENTINELS = {
   CLAUDE_CONFIG_DIR: '/sentinel/claude',
   CODEX_HOME: '/sentinel/codex',
   CURSOR_USAGE_MONITOR_HOME: '/sentinel/cursor-monitor',
+  OPENCODE_DATA_DIR: '/sentinel/opencode',
+  OPENCODE_DB: '/sentinel/opencode.db',
+  XDG_DATA_HOME: '/sentinel/xdg',
   AGY_TEST_REQUIRE_SQLITE: '1',
   NODE_OPTIONS: '--no-warnings',
 };
@@ -83,7 +87,7 @@ test('report', async () => {
   assert.equal(variables.HOME, path.join(seen.tmpdir, 'home'));
   assert.equal(variables.USERPROFILE, variables.HOME);
   assert.equal(seen.homedir, variables.HOME);
-  for (const name of ['AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'AGY_SQLITE3', 'AGY_ANYTHING_ELSE', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME']) {
+  for (const name of ['AGENT_USAGE_DOCK_HOME', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'AGY_SQLITE3', 'AGY_ANYTHING_ELSE', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME', 'OPENCODE_DATA_DIR', 'OPENCODE_DB', 'XDG_DATA_HOME']) {
     assert.equal(variables[name], null, `${name} must not reach the tests`);
   }
   assert.equal(variables.AGY_TEST_REQUIRE_SQLITE, '1', 'AGY_TEST_* switches pass through');
@@ -112,7 +116,11 @@ test('a data folder or home exported by the caller is never read or written by t
   const before = [...await listing(realHome), ...await listing(realLedger)];
   const parent = path.join(root, 'temporary');
   await fs.mkdir(parent);
-  const exported = { HOME: realHome, USERPROFILE: realHome, AGY_TOKEN_TRACKER_HOME: realLedger, AGY_TOKEN_MONITOR_HOME: realLedger, ANTIGRAVITY_HOME: realHome, CODEX_HOME: realHome, CLAUDE_CONFIG_DIR: realHome };
+  const exported = {
+    HOME: realHome, USERPROFILE: realHome, AGENT_USAGE_DOCK_HOME: realLedger, AGY_TOKEN_TRACKER_HOME: realLedger, AGY_TOKEN_MONITOR_HOME: realLedger,
+    ANTIGRAVITY_HOME: realHome, DSH_HOME: realHome, CODEX_HOME: realHome, CLAUDE_CONFIG_DIR: realHome, CURSOR_USAGE_MONITOR_HOME: realHome,
+    OPENCODE_DATA_DIR: realHome, OPENCODE_DB: path.join(realHome, 'opencode.db'), XDG_DATA_HOME: realHome,
+  };
   const files = ['cli.test.js', 'localAgents.test.js'].map((name) => path.join(project, 'out', 'test', name));
   const result = run(path.join(project, 'tools', 'test.mjs'), files, environment(parent, exported), project);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -158,6 +166,31 @@ test('--max-skipped fails a run that skipped more tests than allowed, and reject
     assert.equal(refused.status, 2, bad.join(' '));
     assert.match(refused.stderr, /--max-skipped needs a whole number/);
   }
+});
+
+test('--skip-allowlist compares exact skipped test names against the platform allow-list', async () => {
+  const root = await temporaryDirectory('runner-allowlist-');
+  const fixture = path.join(root, 'skips.cjs');
+  await fs.writeFile(fixture, SKIPS);
+  const runner = path.join(project, 'tools', 'test.mjs');
+  const env = environment(root);
+
+  const exactFile = path.join(root, 'exact.json');
+  await fs.writeFile(exactFile, JSON.stringify({ [process.platform]: ['skipped with a reason', 'skipped without a reason'] }));
+  const exact = run(runner, ['--skip-allowlist', exactFile, fixture], env, project);
+  assert.equal(exact.status, 0, exact.stdout + exact.stderr);
+
+  const unexpectedFile = path.join(root, 'unexpected.json');
+  await fs.writeFile(unexpectedFile, JSON.stringify({ [process.platform]: ['skipped with a reason'] }));
+  const unexpected = run(runner, ['--skip-allowlist', unexpectedFile, fixture], env, project);
+  assert.equal(unexpected.status, 1);
+  assert.match(unexpected.stderr, /unexpected skipped test\(s\).*skipped without a reason/);
+
+  const staleFile = path.join(root, 'stale.json');
+  await fs.writeFile(staleFile, JSON.stringify({ [process.platform]: ['skipped with a reason', 'skipped without a reason', 'not skipped anymore'] }));
+  const stale = run(runner, ['--skip-allowlist', staleFile, fixture], env, project);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /no longer skipped.*not skipped anymore/);
 });
 
 test('a failing test still fails the run when --max-skipped is set', async () => {

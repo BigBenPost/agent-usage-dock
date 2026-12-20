@@ -1,10 +1,12 @@
+import * as path from 'path';
 import { AntigravityMeta, scanAntigravity } from './collectors/antigravity';
 import { parseClaudeLine } from './collectors/claudeCode';
 import { parseCodexLine } from './collectors/codex';
 import { scanDsh } from './collectors/dsh';
+import { scanOpenCode } from './collectors/opencode';
 import { FileState, LineScanOptions, scanDir } from './collectors/lines';
 import { buildCursorIncomingRecords, cursorSyncFacts, nextCursorSyncState, prepareCursorSync } from './cursorSync';
-import { claudeHome, claudeProjects, codexHome, codexLogRoots, dataPaths, dshHome } from './paths';
+import { claudeHome, claudeProjects, codexHome, codexLogRoots, dataPaths, dshHome, opencodeDbOverride, opencodeHome } from './paths';
 import { rebuildBackup } from './backup';
 import { isUsageRecord } from './reconcile';
 import { type CursorSyncState, UsageStore } from './store';
@@ -26,6 +28,12 @@ async function collectAntigravity(files: Record<string, FileState>, brain: strin
     { ...options, onMetadata: (sessions, updatedAt) => { metadata = { sessions, updatedAt }; } }); }
   catch (err) { if (options?.signal?.aborted) throw err; problems.push(err instanceof Error ? err.message : String(err)); }
   return { records, problems, changedFiles, metadata };
+}
+
+async function collectOpenCode(home: string, files: Record<string, FileState>, options: LineScanOptions): Promise<Collection> {
+  const records: UsageRecord[] = [], problems: string[] = [];
+  const changedFiles = await scanOpenCode(home, files, rec => records.push(rec), problems, options);
+  return { records, problems, changedFiles };
 }
 
 async function collectJsonl(source: Source, roots: string[], files: Record<string, FileState>, parse: (line: string, state: FileState) => UsageRecord | undefined, options: LineScanOptions) {
@@ -51,6 +59,8 @@ export interface RefreshOptions extends LineScanOptions {
   claudeEnabled?: boolean;
   codexHome?: string;
   codexEnabled?: boolean;
+  opencodeHome?: string;
+  opencodeEnabled?: boolean;
   cursorSyncEnabled?: boolean;
   cursorSyncIntervalHours?: number;
   cursorMonitorHome?: string;
@@ -68,15 +78,16 @@ interface LocalSource {
   root: string;
   required: boolean;
   enabled?: boolean;
+  skipDirCheck?: boolean;
   read: () => Promise<Collection>;
 }
 
-async function collectSource(source: Source, { root, required, enabled, read }: LocalSource, signal?: AbortSignal): Promise<SourceCollection> {
+async function collectSource(source: Source, { root, required, enabled, skipDirCheck, read }: LocalSource, signal?: AbortSignal): Promise<SourceCollection> {
   signal?.throwIfAborted();
   const empty: Collection = { records: [], problems: [], changedFiles: 0 };
   if (enabled === false) return { ...empty, source, root, status: 'disabled' };
   try {
-    if (!(await fs.stat(root)).isDirectory()) throw new Error('not a directory');
+    if (!skipDirCheck && !(await fs.stat(root)).isDirectory()) throw new Error('not a directory');
     const result = await read();
     return { ...result, source, root, status: result.problems.length ? 'incomplete' : 'ok' };
   } catch (err) {
@@ -121,11 +132,14 @@ export async function refreshUsage(store: UsageStore, file: string, configured?:
   const dsh = dshHome(options.dshHome);
   const claude = claudeHome(options.claudeHome);
   const codex = codexHome(options.codexHome);
+  const opencode = opencodeHome(options.opencodeHome);
+  const ocOverride = opencodeDbOverride();
   const local: Record<ScannedSource, LocalSource> = {
     antigravity: { root: paths.home, required: selected === 'antigravity' || !!(configured || process.env.ANTIGRAVITY_HOME), enabled: options.antigravityEnabled, read: () => collectAntigravity(files, paths.brain, paths.db, paths.conversations, { ...options, identityFiles: before }) },
     dsh: { root: dsh, required: selected === 'dsh' || !!(options.dshHome || process.env.DSH_HOME), enabled: options.dshEnabled, read: () => scanDsh(dsh, files, options.signal) },
     claude: { root: claude, required: selected === 'claude' || !!(options.claudeHome || process.env.CLAUDE_CONFIG_DIR), enabled: options.claudeEnabled, read: () => collectJsonl('claude', [claudeProjects(claude)], files, parseClaudeLine, options) },
     codex: { root: codex, required: selected === 'codex' || !!(options.codexHome || process.env.CODEX_HOME), enabled: options.codexEnabled, read: () => collectJsonl('codex', codexLogRoots(codex), files, parseCodexLine, options) },
+    opencode: { root: ocOverride ? path.dirname(ocOverride) : opencode, required: selected === 'opencode' || !!(options.opencodeHome || process.env.OPENCODE_DATA_DIR || ocOverride), enabled: options.opencodeEnabled, skipDirCheck: !!ocOverride, read: () => collectOpenCode(opencode, files, options) },
   };
   const results: SourceCollection[] = [];
   for (const source of SCANNED_SOURCES) {

@@ -1,8 +1,8 @@
 {
   "name": "agent-usage-dock",
   "displayName": "agent-usage-dock",
-  "description": "Local agent usage, cost estimates and shared budget for Antigravity, DSH, Claude Code, Codex and Cursor",
-  "version": "1.4.1",
+  "description": "Local agent usage, cost estimates and shared budget for Antigravity, DSH, Claude Code, Codex, OpenCode and Cursor",
+  "version": "1.5.0",
   "publisher": "zhang-xijue",
   "author": {
     "name": "zhang.xijue",
@@ -14,8 +14,8 @@
   },
   "icon": "media/icon.png",
   "engines": {
-    "vscode": "^1.85.0",
-    "node": ">=18"
+    "vscode": "^1.123.0",
+    "node": "^22.22.3 || >=24.15.0"
   },
   "categories": [
     "Other"
@@ -30,7 +30,8 @@
     "gemini",
     "dsh",
     "deepseek",
-    "cursor"
+    "cursor",
+    "opencode"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -78,6 +79,14 @@
       {
         "command": "agyTokenTracker.syncCursor",
         "title": "agent-usage-dock: Sync Cursor Usage Now"
+      },
+      {
+        "command": "agyTokenTracker.exportBackup",
+        "title": "agent-usage-dock: Export Backup"
+      },
+      {
+        "command": "agyTokenTracker.importBackup",
+        "title": "agent-usage-dock: Import Backup"
       }
     ],
     "icons": {
@@ -176,9 +185,9 @@
             "ring"
           ],
           "enumDescriptions": [
-            "Today, the month and the percentage of the budget used: 240k | 5.2M · 61%.",
-            "A block that rises in eighths with the budget used, in front of the amounts: ▅ 240k | 5.2M.",
-            "A ring that fills in quarters with the budget used, in front of the amounts: ◑ 240k | 5.2M."
+            "Today, the month and the percentage of the budget used: 240k | 5.2M \u00b7 61%.",
+            "A block that rises in eighths with the budget used, in front of the amounts: \u2585 240k | 5.2M.",
+            "A ring that fills in quarters with the budget used, in front of the amounts: \u25d1 240k | 5.2M."
           ],
           "default": "percent",
           "description": "What the status bar item shows about the budget."
@@ -322,6 +331,18 @@
           "description": "Collect local Codex logs. Disabling collection retains existing usage and its budget contribution.",
           "scope": "machine"
         },
+        "agyTokenTracker.opencodeEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Collect local OpenCode assistant-message usage from its SQLite database. Disabling collection retains history and its contribution to the shared budget.",
+          "scope": "machine"
+        },
+        "agyTokenTracker.opencodeHome": {
+          "type": "string",
+          "default": "",
+          "description": "OpenCode data folder containing opencode.db (and optional opencode-*.db channel databases). Default: OPENCODE_DATA_DIR or ${XDG_DATA_HOME:-~/.local/share}/opencode.",
+          "scope": "machine"
+        },
         "agyTokenTracker.cursorSyncEnabled": {
           "type": "boolean",
           "default": false,
@@ -357,8 +378,8 @@
     "check:vsix": "node tools/check-vsix.mjs"
   },
   "devDependencies": {
-    "@types/node": "~18.19.130",
-    "@types/vscode": "1.85.0",
+    "@types/node": "^22.15.0",
+    "@types/vscode": "1.120.0",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
     "linkedom": "0.18.12",

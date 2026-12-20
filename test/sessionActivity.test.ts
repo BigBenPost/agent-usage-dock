@@ -24,3 +24,12 @@ test('activeSessionKeys includes recent conversation databases and excludes idle
   };
   assert.deepEqual([...activeSessionKeys(files, NOW)], ['antigravity:conv-active']);
 });
+
+test('activeSessionKeys never reports OpenCode databases as active Antigravity sessions', () => {
+  const files: Record<string, FileState> = {
+    [path.join('opencode', 'opencode.db')]: { ...state(10_000), source: 'opencode' },
+    [path.join('opencode', 'opencode-dev.db')]: state(10_000),
+    [path.join('conversations', 'conv-active.db')]: state(10_000),
+  };
+  assert.deepEqual([...activeSessionKeys(files, NOW)], ['antigravity:conv-active']);
+});

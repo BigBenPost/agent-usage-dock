@@ -2,16 +2,23 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { acquireFileLock } from '../src/fileLock';
-import { UsageStore } from '../src/store';
+import { loadNodeSqlite, loadStoreData, setMeta } from '../src/db';
+import { publishSnapshot } from '../src/snapshot';
+import { insertRecordRow, SqliteUsageStore } from '../src/sqliteStore';
 import { temporaryDirectory } from './temp';
 import { captureIntervals, type CapturedTimers, FakeUri, installFakeVscode } from './vscodeFake';
+
+function readV4(dbFile: string) {
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  try { return loadStoreData(db).data; } finally { db.close(); }
+}
 
 const fake = installFakeVscode();
 const { activate } = require('../src/extension') as typeof import('../src/extension');
 
 const COMMANDS = [
-  'agyTokenTracker.refresh', 'agyTokenTracker.openPanel', 'agyTokenTracker.setBudget', 'agyTokenTracker.configureRates', 'agyTokenTracker.exportCsv', 'agyTokenTracker.exportOfflineHtml', 'agyTokenTracker.rebuildHistory', 'agyTokenTracker.syncCursor',
+  'agyTokenTracker.refresh', 'agyTokenTracker.openPanel', 'agyTokenTracker.setBudget', 'agyTokenTracker.configureRates', 'agyTokenTracker.exportCsv', 'agyTokenTracker.exportOfflineHtml', 'agyTokenTracker.exportBackup', 'agyTokenTracker.importBackup', 'agyTokenTracker.rebuildHistory', 'agyTokenTracker.syncCursor',
   'agyTokenMonitor.refresh', 'agyTokenMonitor.openPanel', 'agyTokenMonitor.setBudget', 'agyTokenMonitor.exportCsv', 'agyTokenMonitor.rebuildHistory',
 ];
 const BUTTONS = ['Retry', 'Open Data Folder', 'Show Log'];
@@ -36,19 +43,19 @@ interface Launched {
   close(): Promise<void>;
 }
 
-const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME'];
+const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGENT_USAGE_DOCK_HOME', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME', 'OPENCODE_DATA_DIR', 'OPENCODE_DB', 'XDG_DATA_HOME'];
 
 /** Activates the extension against throwaway folders only: the home folder, the shared store and every log root are under one temporary directory. */
 async function launch(options: { settings?: Record<string, unknown>; prepare?: (root: string, state: string) => Promise<void>; logs?: boolean } = {}): Promise<Launched> {
   const root = await temporaryDirectory('extension-');
-  const [state, claude, codex, agy, extension] = ['state', 'claude', 'codex', 'agy', 'extension'].map(name => path.join(root, name));
-  await Promise.all([path.join(claude, 'projects', 'proj'), path.join(codex, 'sessions'), agy, path.join(extension, 'dist'), path.join(extension, 'media')].map(dir => fs.mkdir(dir, { recursive: true })));
+  const [state, claude, codex, agy, opencode, cursorMonitor, extension] = ['state', 'claude', 'codex', 'agy', 'opencode', 'cursor-monitor', 'extension'].map(name => path.join(root, name));
+  await Promise.all([path.join(claude, 'projects', 'proj'), path.join(codex, 'sessions'), agy, opencode, cursorMonitor, path.join(extension, 'dist'), path.join(extension, 'media')].map(dir => fs.mkdir(dir, { recursive: true })));
   await fs.writeFile(path.join(extension, 'dist', 'cli.js'), '// agent-usage-dock 1.3.0\nrun();\n');
   const saved = ENVIRONMENT.map(name => process.env[name]);
   for (const name of ENVIRONMENT) delete process.env[name];
-  Object.assign(process.env, { HOME: root, USERPROFILE: root, AGY_TOKEN_TRACKER_HOME: state });
+  Object.assign(process.env, { HOME: root, USERPROFILE: root, AGENT_USAGE_DOCK_HOME: state });
   fake.reset();
-  fake.user.agyTokenTracker = { claudeHome: claude, codexHome: codex, antigravityHome: agy, dshEnabled: false, antigravityEnabled: false, pollIntervalSeconds: 15, ...options.settings };
+  fake.user.agyTokenTracker = { claudeHome: claude, codexHome: codex, antigravityHome: agy, opencodeHome: opencode, cursorMonitorHome: cursorMonitor, dshEnabled: false, antigravityEnabled: false, pollIntervalSeconds: 15, ...options.settings };
   const intervals = captureIntervals();
   if (options.logs !== false) await fs.writeFile(path.join(claude, 'projects', 'proj', 'sess-1.jsonl'), [claudeLine(1), claudeLine(2)].join('\n') + '\n');
   await options.prepare?.(root, state);
@@ -62,7 +69,7 @@ async function launch(options: { settings?: Record<string, unknown>; prepare?: (
     }
   };
   return {
-    root, state, claude, storeFile: path.join(state, 'usage-v3.json'), context, intervals, waitFor,
+    root, state, claude, storeFile: path.join(state, 'usage.db'), context, intervals, waitFor,
     command: id => {
       const handler = fake.commands.get(id);
       assert.ok(handler, `${id} is registered`);
@@ -86,8 +93,8 @@ test('activation registers every command, reads the store and the logs, shows th
   try {
     assert.deepEqual([...fake.commands.keys()].sort(), [...COMMANDS].sort());
     await polled(app);
-    const stored = await UsageStore.load(app.storeFile);
-    assert.deepEqual(Object.keys(stored.data.records).sort(), ['claude:msg_sess-1_1', 'claude:msg_sess-1_2']);
+    const stored = readV4(app.storeFile);
+    assert.deepEqual(Object.keys(stored.records).sort(), ['claude:msg_sess-1_1', 'claude:msg_sess-1_2']);
     assert.equal(fake.statusBarItem.command, 'agyTokenTracker.openPanel');
     assert.doesNotMatch(String(fake.statusBarItem.text), /…tok/);
     await app.waitFor('the CLI copy', () => fs.readFile(path.join(app.state, 'cli.js'), 'utf8').then(text => /agent-usage-dock 1\.3\.0/.test(text), () => false));
@@ -157,16 +164,16 @@ test('a store that fails to load is retried on the poll interval and heals by it
     timer.callback();
     await sleep(100);
     assert.equal(failures(), 1, 'the same reason is logged once');
-    await fs.writeFile(app.storeFile, JSON.stringify({ version: 98, days: {} }));
+    await fs.writeFile(path.join(app.state, 'usage-v3.json'), JSON.stringify({ version: 98, days: {} }));
     timer.callback();
     await app.waitFor('the new reason', () => failures() === 2);
     assert.match(fake.log, /unsupported store version 98/);
 
-    await fs.rm(app.storeFile);
+    await fs.rm(path.join(app.state, 'usage-v3.json'));
     timer.callback();
     await polled(app);
     assert.match(fake.log, /stored usage loaded after an earlier failure/);
-    assert.ok((await UsageStore.load(app.storeFile)).data.records['claude:msg_sess-1_1']);
+    assert.ok(readV4(app.storeFile).records['claude:msg_sess-1_1']);
     const before = fake.warnings.length;
     await app.command('agyTokenTracker.refresh')();
     assert.equal(fake.warnings.length, before, 'commands work once the store is ready');
@@ -182,11 +189,11 @@ test('Retry on the warning tries again at once, and a failure that persists is r
     await app.command('agyTokenTracker.openPanel')();
     assert.equal(fake.warnings.length, 2, 'the failed retry shows the reason again');
     answerOnce('Retry');
-    await fs.rm(app.storeFile);
+    await fs.rm(path.join(app.state, 'usage-v3.json'));
     const pending = app.command('agyTokenTracker.openPanel')();
     await pending;
     await polled(app);
-    assert.ok((await UsageStore.load(app.storeFile)).data.records['claude:msg_sess-1_2']);
+    assert.ok(readV4(app.storeFile).records['claude:msg_sess-1_2']);
   } finally { await app.close(); }
 });
 
@@ -211,15 +218,18 @@ test('a settings change that arrives during a poll gets one more poll afterwards
     await fs.mkdir(path.join(other, 'projects', 'p2'), { recursive: true });
     await fs.writeFile(path.join(other, 'projects', 'p2', 'sess-2.jsonl'), claudeLine(3, { session: 'sess-2' }) + '\n');
 
-    const lock = await acquireFileLock(app.storeFile);
+    const { DatabaseSync } = loadNodeSqlite();
+    const lockDb = new DatabaseSync(app.storeFile);
+    lockDb.exec('BEGIN EXCLUSIVE');
     const poll = app.command('agyTokenTracker.refresh')();
     await sleep(150);
     await fake.setSetting('claudeHome', other);
     await sleep(150);
-    assert.equal((await UsageStore.load(app.storeFile)).data.records['claude:msg_sess-2_3'], undefined, 'the poll in flight is still waiting for the store');
-    await lock.release();
+    assert.equal(readV4(app.storeFile).records['claude:msg_sess-2_3'], undefined, 'the poll in flight is still waiting for the store');
+    lockDb.exec('ROLLBACK');
+    lockDb.close();
     await poll;
-    await app.waitFor('the poll with the new settings', async () => !!(await UsageStore.load(app.storeFile)).data.records['claude:msg_sess-2_3']);
+    await app.waitFor('the poll with the new settings', async () => !!readV4(app.storeFile).records['claude:msg_sess-2_3'] && /1 usage records added or updated/.test(fake.log));
     assert.match(fake.log, /1 usage records added or updated/);
   } finally { await app.close(); }
 });
@@ -319,10 +329,10 @@ test('Rebuild History asks first, then re-reads the logs and keeps a copy of the
 
     answerOnce('Rebuild');
     await app.command('agyTokenMonitor.rebuildHistory')();
-    assert.match(fake.log, /rebuild: history saved to .*usage-v3-pre-rebuild-/);
+    assert.match(fake.log, /rebuild: history saved to .*usage-pre-rebuild-/);
     const copies = (await fs.readdir(path.join(app.state, 'backups'))).filter(name => name.includes('pre-rebuild'));
     assert.equal(copies.length, 1);
-    assert.equal(Object.keys((await UsageStore.load(app.storeFile)).data.records).length, 2, 'the rebuild loses nothing');
+    assert.equal(Object.keys(readV4(app.storeFile).records).length, 2, 'the rebuild loses nothing');
   } finally { await app.close(); }
 });
 
@@ -346,8 +356,8 @@ test('after the first poll, cursors of logs that are gone and lie outside every 
   });
   try {
     await polled(app);
-    await app.waitFor('the pruned store', async () => !Object.keys((await UsageStore.load(app.storeFile)).data.files).some(key => key.endsWith('gone.jsonl')));
-    const kept = Object.keys((await UsageStore.load(app.storeFile)).data.files).map(key => path.relative(app.root, key)).filter(key => !key.startsWith('claude'));
+    await app.waitFor('the pruned store', async () => !Object.keys(readV4(app.storeFile).files).some(key => key.endsWith('gone.jsonl')));
+    const kept = Object.keys(readV4(app.storeFile).files).map(key => path.relative(app.root, key)).filter(key => !key.startsWith('claude'));
     assert.deepEqual(kept.sort(), [path.join('agy', 'brain', 'c1', '.system_generated', 'logs', 'transcript.jsonl'), path.join('old-setting', 'still-there.jsonl')]);
     assert.doesNotMatch(fake.log, /poll failed/);
   } finally { await app.close(); }
@@ -366,6 +376,9 @@ test('exportOfflineHtml writes a self-contained HTML file and leaves nothing on 
     await app.command('agyTokenTracker.exportOfflineHtml')();
     assert.doesNotMatch(fake.log, /offline HTML export failed/, fake.log);
     const html = await fs.readFile(outFile, 'utf8');
+    if (process.platform !== 'win32') {
+      assert.equal((await fs.stat(outFile)).mode & 0o777, 0o600, 'offline HTML export must be created owner-only (0600)');
+    }
     assert.match(html, /Offline snapshot · exported/);
     assert.match(html, /claude:sess-1/);
     assert.match(fake.infos.at(-1) ?? '', /private location/);
@@ -395,4 +408,158 @@ test('Configure Rates keeps inherited user fields out of workspace settings and 
     assert.match(fake.inputs[0].prompt ?? '', /Blank follows 99/);
     assert.deepEqual(fake.updates.at(-1), { section: 'agyTokenTracker', key: 'rates', value: { other: { input: 1 }, [key]: { output: 101 } }, target: 2 });
   } finally { fake.workspaceValues.agyTokenTracker = {}; await app.close(); }
+});
+
+test('Export Backup saves a portable .db.gz named for the device and Import Backup merges it back', async () => {
+  const app = await launch();
+  try {
+    await polled(app);
+    const stored = readV4(app.storeFile);
+    assert.match(String((stored as { deviceId?: string }).deviceId), /^[a-z0-9][a-z0-9-]{0,47}$/);
+    const deviceId = (stored as { deviceId: string }).deviceId;
+    const target = path.join(app.root, 'exported-backup.db.gz');
+    fake.saveTo = target;
+    await app.command('agyTokenTracker.exportBackup')();
+    assert.ok(await fs.stat(target).then(s => s.isFile(), () => false));
+    assert.match(fake.infos.at(-1) ?? '', new RegExp(`Exported 2 records .*device ${deviceId}`));
+    const options = fake.saveDialogOptions as { defaultUri?: { fsPath?: string } };
+    assert.match(options.defaultUri?.fsPath ?? '', new RegExp(`agent-usage-dock-${deviceId}-\\d{4}-\\d{2}-\\d{2}\\.db\\.gz$`));
+
+    fake.openTo = path.join(app.root, 'not-there.json');
+    await app.command('agyTokenTracker.importBackup')();
+    assert.match(fake.warnings.at(-1)?.message ?? '', /could not import backup/);
+
+    fake.openTo = target;
+    await app.command('agyTokenTracker.importBackup')();
+    assert.match(fake.infos.at(-1) ?? '', /Already up to date.*this device/);
+    assert.equal(fake.openDialogOptions && (fake.openDialogOptions as { canSelectMany?: boolean }).canSelectMany, false);
+  } finally { await app.close(); }
+});
+
+test('changing opencodeHome triggers an immediate re-poll', async () => {
+  const app = await launch();
+  try {
+    await polled(app);
+    const missing = path.join(app.root, 'custom-opencode-missing');
+    await fake.setSetting('opencodeHome', missing);
+    await app.waitFor('OpenCode re-poll with new opencodeHome', () => fake.log.includes(missing));
+    assert.match(fake.log, /OpenCode data directory unavailable/);
+  } finally { await app.close(); }
+});
+
+test('Export Backup and Import Backup honor cancel paths and reject non-file: URIs', async () => {
+  const app = await launch();
+  const origSave = fake.api.window.showSaveDialog;
+  const origOpen = fake.api.window.showOpenDialog;
+  try {
+    await polled(app);
+    const warningsBefore = fake.warnings.length;
+    const infosBefore = fake.infos.length;
+
+    fake.saveTo = undefined;
+    await app.command('agyTokenTracker.exportBackup')();
+    fake.openTo = undefined;
+    await app.command('agyTokenTracker.importBackup')();
+    assert.equal(fake.warnings.length, warningsBefore, 'cancelling backup dialogs logs no warning');
+    assert.equal(fake.infos.length, infosBefore, 'cancelling backup dialogs logs no info');
+
+    fake.api.window.showSaveDialog = async () => new FakeUri('/remote/backup.db.gz', 'vscode-remote');
+    await app.command('agyTokenTracker.exportBackup')();
+    assert.match(fake.warnings.at(-1)?.message ?? '', /Export Backup needs a local file \(file: URI\)/);
+
+    fake.api.window.showOpenDialog = async () => [new FakeUri('/remote/backup.db.gz', 'vscode-remote')];
+    await app.command('agyTokenTracker.importBackup')();
+    assert.match(fake.warnings.at(-1)?.message ?? '', /Import Backup needs a local file \(file: URI\)/);
+  } finally {
+    fake.api.window.showSaveDialog = origSave;
+    fake.api.window.showOpenDialog = origOpen;
+    await app.close();
+  }
+});
+
+test('Import Backup imports cross-device records with added > 0 and drains latched rerun and syncCursorNow', async () => {
+  const app = await launch();
+  const origWithProgress = fake.api.window.withProgress;
+  try {
+    await polled(app);
+
+    // Prepare a valid peer .db.gz backup from another device with 1 new record.
+    const peerDir = path.join(app.root, 'peer-device');
+    await fs.mkdir(peerDir, { recursive: true });
+    const peerDb = path.join(peerDir, 'usage.db');
+    const peerStore = await SqliteUsageStore.open(peerDb);
+    let peerBackupFile: string;
+    try {
+      await peerStore.handle.withWriteTransaction(db => {
+        const rec = {
+          id: 'claude:peer-ext-1',
+          source: 'claude' as const,
+          model: 'claude-sonnet-5-5',
+          day: today,
+          ts: Date.parse(`${today}T06:00:00.000Z`),
+          session: 'peer-sess',
+          tokens: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 },
+        };
+        insertRecordRow(db, rec);
+        setMeta(db, 'device_id', 'peer-laptop-0123abcd');
+        setMeta(db, 'records_rev', 1);
+        setMeta(db, 'migration', { state: 'done', startedAt: `${today}T00:00:00.000Z` });
+      });
+      const snap = await publishSnapshot(peerDb, 'flush', { onlyIfRevChanged: false, handle: peerStore.handle });
+      assert.ok(snap.file);
+      peerBackupFile = snap.file;
+    } finally {
+      peerStore.close();
+    }
+
+    // Prepare a Cursor Monitor ledger so a latched syncCursorNow leaves an observable Cursor record.
+    await fs.writeFile(path.join(app.root, 'cursor-monitor', 'usage.json'), JSON.stringify({
+      version: 1,
+      meta: { lastFetchAt: Date.parse(`${today}T07:00:00.000Z`) },
+      events: [[Date.parse(`${today}T07:00:00.000Z`), 'composer-2.5', 100, 20, 0, 0, 0, 0, 'conv-drain']],
+      daily: {},
+    }));
+
+    // Hold importBackup inside withProgress so concurrent refresh/syncCursor commands deterministically see inFlight.
+    let markEntered!: () => void;
+    let releaseImport!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const hold = new Promise<void>(resolve => { releaseImport = resolve; });
+    let intercepted = false;
+    fake.api.window.withProgress = async (options: { title?: string }, task: unknown) => {
+      if (!intercepted && options?.title === 'agent-usage-dock: Importing Backup') {
+        intercepted = true;
+        markEntered();
+        await hold;
+      }
+      return origWithProgress(options, task);
+    };
+
+    fake.openTo = peerBackupFile;
+    const importing = app.command('agyTokenTracker.importBackup')();
+    await entered;
+
+    // Latch both refreshNow and syncCursorNow while importBackup holds inFlight.
+    await app.writeLog('sess-drain.jsonl', claudeLine(3, { session: 'sess-drain' }));
+    const syncing = app.command('agyTokenTracker.syncCursor')();
+    const refreshing = app.command('agyTokenTracker.refresh')();
+    assert.equal(readV4(app.storeFile).records['claude:msg_sess-drain_3'], undefined, 'import is still holding inFlight');
+
+    releaseImport();
+    await Promise.all([importing, syncing, refreshing]);
+
+    const after = readV4(app.storeFile);
+    assert.ok(after.records['claude:peer-ext-1'], 'peer backup record was imported');
+    assert.ok(after.records['claude:msg_sess-drain_3'], 'latched refresh ran before importBackup cleared inFlight');
+    assert.ok(Object.keys(after.records).some(id => id.startsWith('cursor:')), 'latched syncCursorNow forced Cursor sync before inFlight cleared');
+    assert.match(fake.infos.find(m => /Imported 1 new records/.test(m)) ?? '', /Imported 1 new records from peer-laptop-0123abcd \(\d+ total\)/);
+
+    // Re-importing the same peer backup reports 0 new records from that peer.
+    fake.api.window.withProgress = origWithProgress;
+    await app.command('agyTokenTracker.importBackup')();
+    assert.match(fake.infos.at(-1) ?? '', /Already up to date — 0 new records from peer-laptop-0123abcd/);
+  } finally {
+    fake.api.window.withProgress = origWithProgress;
+    await app.close();
+  }
 });

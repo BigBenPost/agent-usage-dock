@@ -9,7 +9,7 @@ import { captureIntervals, FakeUri, installFakeVscode } from './vscodeFake';
 const fake = installFakeVscode();
 const { activate } = require('../src/extension') as typeof import('../src/extension');
 
-const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME'];
+const ENVIRONMENT = ['HOME', 'USERPROFILE', 'AGENT_USAGE_DOCK_HOME', 'AGY_TOKEN_TRACKER_HOME', 'AGY_TOKEN_MONITOR_HOME', 'ANTIGRAVITY_HOME', 'DSH_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CURSOR_USAGE_MONITOR_HOME'];
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const today = new Date().toISOString().slice(0, 10);
 
@@ -27,7 +27,7 @@ async function launch(models: string[], settings: Record<string, unknown> = {}) 
   await fs.writeFile(path.join(claude, 'projects', 'proj', 'sess-1.jsonl'), models.map((model, i) => claudeLine(i + 1, model)).join('\n') + '\n');
   const saved = ENVIRONMENT.map((name) => process.env[name]);
   for (const name of ENVIRONMENT) delete process.env[name];
-  Object.assign(process.env, { HOME: root, USERPROFILE: root, AGY_TOKEN_TRACKER_HOME: state });
+  Object.assign(process.env, { HOME: root, USERPROFILE: root, AGENT_USAGE_DOCK_HOME: state });
   fake.reset();
   fake.user.agyTokenTracker = { claudeHome: claude, codexHome: codex, antigravityHome: antigravity, dshEnabled: false, pollIntervalSeconds: 15, ...settings };
   const intervals = captureIntervals();
@@ -61,10 +61,13 @@ test('the dashboard names the ledger file and the archive folder the extension r
     await app.waitFor('the page', () => panel.posted('render').length > 0);
     const { document } = parseHTML(String(panel.posted('render')[0].html));
     const fold = document.querySelector('[data-key="storage-details"]')!;
-    assert.deepEqual([...fold.querySelectorAll('p.mono')].map((p) => [p.querySelector('b')!.textContent, p.querySelector('bdi')!.textContent]), [
-      ['Ledger file', path.join(app.state, 'usage-v3.json')],
+    const storageRows = [...fold.querySelectorAll('p.mono')].map((p) => [p.querySelector('b')!.textContent, p.querySelector('bdi')!.textContent]);
+    assert.deepEqual(storageRows.slice(0, 2), [
+      ['Ledger file', path.join(app.state, 'usage.db')],
       ['Archive folder', path.join(app.state, 'archive')],
     ]);
+    assert.equal(storageRows[2][0], 'Device ID');
+    assert.match(storageRows[2][1]!, /^[a-z0-9][a-z0-9-]{0,47}$/);
     assert.doesNotMatch(fold.textContent!, new RegExp(path.basename(app.antigravity)));
     const card = [...document.querySelectorAll('.source-health')].find((article) => article.querySelector('.name')!.textContent === 'Antigravity');
     assert.equal(card?.querySelector('details code')?.textContent, app.antigravity, 'the log folder stays on the card of its tool');
@@ -124,9 +127,16 @@ test('UI/budget/rate-only config edits re-render without triggering a disk poll,
       daily: {},
     }));
     await app.command('agyTokenTracker.syncCursor')();
-    const storeFile = path.join(app.state, 'usage-v3.json');
-    const { UsageStore } = require('../src/store') as typeof import('../src/store');
-    await app.waitFor('Cursor record synced via command', async () => Object.values((await UsageStore.load(storeFile)).data.records).some(r => r.source === 'cursor'));
+    const storeFile = path.join(app.state, 'usage.db');
+    const { loadNodeSqlite, loadStoreData } = require('../src/db') as typeof import('../src/db');
+    const hasCursor = (n: number) => {
+      try {
+        const db = new (loadNodeSqlite().DatabaseSync)(storeFile, { readOnly: true });
+        try { return Object.values(loadStoreData(db).data.records).filter(r => r.source === 'cursor').length >= n; }
+        finally { db.close(); }
+      } catch { return false; }
+    };
+    await app.waitFor('Cursor record synced via command', async () => hasCursor(1));
 
     // Dashboard enableCursorSync message updates Global setting and immediately syncs new Cursor events.
     const evTs2 = Date.parse(`${today}T09:00:00.000Z`);
@@ -145,7 +155,7 @@ test('UI/budget/rate-only config edits re-render without triggering a disk poll,
     panel.send({ type: 'ready' });
     panel.send({ type: 'enableCursorSync' });
     await app.waitFor('cursorSyncEnabled updated globally', () => fake.updates.some(u => u.key === 'cursorSyncEnabled' && u.value === true && u.target === 1));
-    await app.waitFor('second Cursor record synced on enable', async () => Object.values((await UsageStore.load(storeFile)).data.records).filter(r => r.source === 'cursor').length === 2);
+    await app.waitFor('second Cursor record synced on enable', async () => hasCursor(2));
     panel.dispose();
   } finally { await app.close(); }
 });

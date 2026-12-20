@@ -169,9 +169,8 @@ test('database failures are reported and do not advance the scan cursor', async 
   assert.equal(db in files, false); assert.ok(problems.some(p => p.includes('bad.db')));
 });
 
-test('WAL-only changes are scanned, with bounded recent-step and full rebuild reconciliation', async t => {
-  let DatabaseSync: any;
-  try { ({ DatabaseSync } = require('node:sqlite')); } catch { t.skip('WAL writer fixture needs Node 22+; fallback is covered in the Node 18 CI job'); return; }
+test('WAL-only changes are scanned, with bounded recent-step and full rebuild reconciliation', async () => {
+  const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
   const { home, file, store } = await fixture();
   await fs.rm(path.join(home, 'brain'), { recursive: true });
   await fs.mkdir(path.join(home, 'conversations'));
@@ -205,22 +204,6 @@ test('corrupt working store is quarantined under lock and restored; future versi
   await fs.writeFile(file, '{"version":999}');
   await assert.rejects(UsageStore.recover(file, () => assert.fail('must not quarantine future versions')), /unsupported/);
   assert.equal(await fs.readFile(file, 'utf8'), '{"version":999}');
-});
-
-test('SQLite command fallback uses PATH and reads paged hex metadata', async t => {
-  const { spawnSync } = await import('node:child_process');
-  const executable = process.env.AGY_SQLITE3 || 'sqlite3';
-  const probe = spawnSync(executable, ['--version']);
-  if (probe.error || probe.status !== 0) {
-    assert.notEqual(process.env.AGY_TEST_REQUIRE_SQLITE, '1', 'CI must install sqlite3');
-    t.skip('sqlite3 CLI not installed on this machine'); return;
-  }
-  const { root } = await fixture();
-  const file = path.join(root, 'fallback.db');
-  const result = spawnSync(executable, [file, "CREATE TABLE steps(idx INTEGER, metadata BLOB); INSERT INTO steps VALUES(1, X'CAFE');"]);
-  assert.equal(result.status, 0);
-  const { sqliteRows } = await import('../src/collectors/sqlite');
-  assert.deepEqual(await sqliteRows(file, 'SELECT idx, hex(metadata) AS metadata FROM steps ORDER BY idx LIMIT 256', 'cli'), [{ idx: 1, metadata: 'CAFE' }]);
 });
 
 test('two independent collectors merge concurrent snapshots without lost requests', async () => {

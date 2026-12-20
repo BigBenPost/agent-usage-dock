@@ -65,9 +65,9 @@ test('disabled and absent sources do not make successful collection appear incom
   };
   const { document } = parseHTML(renderBody(s, cfg));
   const headline = document.querySelector('[data-key="collection-status"] > summary')!.textContent!;
-  for (const expected of [/AntigravityReady/, /DSHDisabled/, /Claude CodeNot installed/, /CodexNot scanned/, /CursorNo data/]) assert.match(headline, expected);
+  for (const expected of [/AntigravityReady/, /DSHDisabled/, /Claude CodeNot installed/, /CodexNot scanned/, /OpenCodeNot scanned/, /CursorNo data/]) assert.match(headline, expected);
   assert.doesNotMatch(headline, /Needs attention/);
   assert.match(document.querySelector('.source-health .health-facts')!.textContent!, /2026-11-22 08:00:00 UTC/);
-  assert.equal(document.querySelectorAll('.source-health').length, 5);
+  assert.equal(document.querySelectorAll('.source-health').length, 6);
   assert.match(document.querySelectorAll('.source-health')[2].textContent!, /Claude CodeNot installed/);
 });

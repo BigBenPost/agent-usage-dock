@@ -62,8 +62,13 @@ test('every disclosure turns the same small chevron, whether it is a card or a p
   assert.equal(fold.width, '5px');
   assert.equal(fold['border-right'], declarations('.caret')['border-right']);
   assert.equal(declarations('.diagnostic > summary::-webkit-details-marker').display, 'none');
+  assert.equal(declarations('.rate-parts > summary::-webkit-details-marker').display, 'none');
   assert.deepEqual(declarations('details.fold > summary::before'), fold);
-  assert.ok(rules.some((rule) => rule.selectors.includes('details.fold[open] > summary::before') && rule.selectors.includes('.diagnostic[open] > summary::before')));
+  assert.deepEqual(declarations('.rate-parts-label::before'), fold);
+  assert.ok(rules.some((rule) =>
+    rule.selectors.includes('details.fold[open] > summary::before')
+    && rule.selectors.includes('.diagnostic[open] > summary::before')
+    && rule.selectors.includes('.rate-parts[open] .rate-parts-label::before')));
 });
 
 test('the pills of the session bar share a height, and the round buttons share the border of the other controls', () => {

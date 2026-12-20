@@ -19,8 +19,18 @@ export interface CursorSyncState {
   updatesAvailable?: boolean;
 }
 
+export interface ImportedDeviceRecord {
+  lastImportedAt: string;
+  recordsAdded: number;
+  totalImported: number;
+}
+
 export interface StoreData {
   version: 3;
+  /** Stable per-machine identity kept in `meta.device_id`; never changed by hostname drift or import. */
+  deviceId?: string;
+  /** Provenance for records merged from another device's backup, keyed by that device's id. */
+  importedDevices?: Record<string, ImportedDeviceRecord>;
   records: Record<string, UsageRecord>;
   /** In memory the session totals of the baseline are part of it; on disk they are beside it, as `legacySessions`. */
   legacy?: LegacyBaseline;
@@ -72,7 +82,7 @@ const SHAPES: [key: keyof StoreData | 'legacySessions', required: boolean, ok: (
 ];
 
 /** Parses a store file's text, or throws an InvalidStoreError saying which part is wrong. */
-export function parseStoreData(text: string, file: string): StoreData {
+export function parseStoreData(text: string, file: string, sourceMtimeMs?: number): StoreData {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -101,7 +111,8 @@ export function parseStoreData(text: string, file: string): StoreData {
       if (!isUsageRecord(rec, id)) throw new InvalidStoreError(file, 'malformed request');
     }
   } else {
-    const baseline: Record<string, unknown> = { days: structuredClone(data.days), before: Date.now() };
+    const before = typeof sourceMtimeMs === 'number' && Number.isFinite(sourceMtimeMs) ? sourceMtimeMs : Date.now();
+    const baseline: Record<string, unknown> = { days: structuredClone(data.days), before };
     // The totals are what the old store counted. Its sessions are a view of them: an entry that does not fit is left out rather than refusing the totals.
     const sessions = Object.entries(isRecord(data.sessions) ? data.sessions : {}).filter(([key, session]) => isSessionTotal(key, session));
     if (sessions.length) baseline.sessions = structuredClone(Object.fromEntries(sessions));
@@ -151,12 +162,8 @@ export function mergeData(base: StoreData, other: StoreData): StoreData {
   // Attribute real model names and known sessions before placeholders or anonymous copies can consume their matching slots.
   for (const rec of orderCursorIncoming(incomingValues)) {
     if (rec.source === 'cursor' && isCursorDailyId(rec.id)) {
-      if (heldCursorEventDays.has(rec.day)) continue;
-      if (cursorDailyCutoff !== undefined) {
-        if (!(rec.day < cursorDailyCutoff)) continue;
-      } else if (heldCursorEventDays.has(shiftDay(rec.day, -1)) || heldCursorEventDays.has(shiftDay(rec.day, 1))) {
-        continue;
-      }
+      if (heldCursorEventDays.has(rec.day) || heldCursorEventDays.has(shiftDay(rec.day, -1)) || heldCursorEventDays.has(shiftDay(rec.day, 1))) continue;
+      if (cursorDailyCutoff !== undefined && !(rec.day < cursorDailyCutoff)) continue;
     }
     const id = rec.source === 'cursor' ? cursor.slot(rec) : rec.id;
     const placed = id === rec.id ? rec : { ...rec, id };
@@ -194,7 +201,8 @@ export class UsageStore {
 
   static async load(file: string): Promise<UsageStore> {
     try {
-      return new UsageStore(file, parseStoreData(await fs.readFile(file, 'utf8'), file));
+      const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
+      return new UsageStore(file, parseStoreData(text, file, stat.mtimeMs));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       return new UsageStore(file, emptyData());

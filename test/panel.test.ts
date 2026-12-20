@@ -120,10 +120,10 @@ test('the page applies the configured theme, defaults to light, and its script a
   assert.doesNotMatch(html, /id="drawer"/);
 });
 
-test('Mist (light) and Noir (dark) give each tool the colour of its model family: Claude Code orange, Codex the GPT lavender grey, DSH DeepSeek blue, Cursor the teal of Composer', () => {
+test('Mist (light) and Noir (dark) give each tool its colour: the family hue for Antigravity, DSH, Claude, Codex and Cursor, rose for OpenCode', () => {
   const html = renderPage(summarize(data({}), new Pricing(), NOW), cfg);
-  assert.match(html, /--opus: #d4683a;[^}]*--antigravity: var\(--gemini\); --dsh: var\(--deepseek\); --claude: var\(--opus\); --codex: var\(--gpt\); --cursor: var\(--composer\); --accent: #141820;/);
-  assert.match(html, /--opus: #ff8a5c;[^}]*--antigravity: var\(--gemini\); --dsh: var\(--deepseek\); --claude: var\(--opus\); --codex: var\(--gpt\); --cursor: var\(--composer\); --accent: #c4b5ff;/);
+  assert.match(html, /--opus: #d4683a;[^}]*--antigravity: var\(--gemini\); --dsh: var\(--deepseek\); --claude: var\(--opus\); --codex: var\(--gpt\); --cursor: var\(--composer\); --opencode: #b83d7a; --accent: #141820;/);
+  assert.match(html, /--opus: #ff8a5c;[^}]*--antigravity: var\(--gemini\); --dsh: var\(--deepseek\); --claude: var\(--opus\); --codex: var\(--gpt\); --cursor: var\(--composer\); --opencode: #ff9ecb; --accent: #c4b5ff;/);
   assert.match(html, /--composer: #2f8f83;/);
   assert.match(html, /--composer: #5cc6b6;/);
   assert.match(html, /--gpt: #7f79a1; --deepseek: #4d6bfe;/);
@@ -245,4 +245,42 @@ test('a drag that starts inside the popup and ends outside does not close it, an
   assert.match(page, /downTarget === t/);
   const odd = summarize(data({}), new Pricing({}, '<b>x</b>' as unknown as number), NOW);
   assert.doesNotMatch(renderBody(odd, cfg), /<b>x<\/b>/);
+});
+
+test('importedPeers-only storage uses Storage details title, formats peer counts, and escapes hostile values', () => {
+  const peerOnly = summarize({
+    ...data({}),
+    storage: {
+      ledger: '',
+      archive: '',
+      importedDevices: {
+        'peer-box-0123abcd': { lastImportedAt: '2026-10-21T10:00:00Z', recordsAdded: 1234, totalImported: 56789 },
+      },
+    },
+  }, new Pricing(), NOW);
+  const html = renderBody(peerOnly, cfg);
+  assert.match(html, /<summary data-focus="storage-details-toggle">Storage details<\/summary>/);
+  assert.doesNotMatch(html, /<b>Ledger file<\/b>/);
+  assert.doesNotMatch(html, /<b>Archive folder<\/b>/);
+  assert.match(html, /<b>Imported devices<\/b>[\s\S]*peer-box-0123abcd[\s\S]*\+1,234; total 56,789/);
+
+  const withIssue = summarize({
+    ...data({}),
+    health: { root: '/logs', attemptedAt: '2026-10-21T10:00:00Z', problems: ['one log unreadable'] },
+    storage: {
+      ledger: '',
+      archive: '',
+      importedDevices: {
+        '<img src=x>': {
+          lastImportedAt: '2026-10-21T10:00:00Z',
+          recordsAdded: '<b>1</b>' as unknown as number,
+          totalImported: '<script>2</script>' as unknown as number,
+        },
+      },
+    },
+  }, new Pricing(), NOW);
+  const issueHtml = renderBody(withIssue, cfg);
+  assert.match(issueHtml, /<summary data-focus="storage-details-toggle">Storage and issue details<\/summary>/);
+  assert.doesNotMatch(issueHtml, /<img src=x>|<b>1<\/b>|<script>2<\/script>/);
+  assert.match(issueHtml, /&#60;img src=x&#62;[\s\S]*\+&#60;b&#62;1&#60;\/b&#62;; total &#60;script&#62;2&#60;\/script&#62;/);
 });

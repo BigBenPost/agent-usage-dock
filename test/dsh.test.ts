@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import * as zlib from 'node:zlib';
+import { zstdCompressSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { temporaryDirectory } from './temp';
 import { DshParser } from '../src/collectors/dshParser';
@@ -14,7 +14,7 @@ import { aggregate } from '../src/reconcile';
 import { tierOf } from '../src/projection';
 import { summarize, toCsv } from '../src/summary';
 import { buildSessionDetail } from '../src/sessionDetail';
-import { dshHome, migrateLegacyStore, sharedStoreFile } from '../src/paths';
+import { dshHome, migrateLegacyStore, sharedLegacyV3File } from '../src/paths';
 import { dailyBackup, rebuildBackup } from '../src/backup';
 import { refreshUsage } from '../src/scan';
 import { normalizeConfig } from '../src/configValues';
@@ -33,13 +33,12 @@ function parse(events: any[], meta = header) {
   for (const e of [meta, ...events]) parser.line(JSON.stringify(e));
   return parser.finish();
 }
-const compress = (zlib as any).zstdCompressSync as ((data: Buffer) => Buffer) | undefined;
 async function fixture(events = [request(0), message(1)]) {
   const home = await temporaryDirectory('dsh-');
   const dir = path.join(home, 'sessions', 'workspace', 'session-fixture');
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, 'session.v4.jsonl.zstd');
-  const write = async (rows: any[]) => fs.writeFile(file, compress!(Buffer.from([header, ...rows].map(e => typeof e === 'string' ? e : JSON.stringify(e)).join('\n') + '\n')));
+  const write = async (rows: any[]) => fs.writeFile(file, zstdCompressSync(Buffer.from([header, ...rows].map(e => typeof e === 'string' ? e : JSON.stringify(e)).join('\n') + '\n')));
   await write(events);
   return { home, file, write };
 }
@@ -75,10 +74,14 @@ test('fork cut uses last inherited marker and ordinary restore markers retain hi
 
 test('invalid header, IDs, event time, and ambiguous line boundaries are rejected', () => {
   for (const meta of [{ ...header, version: 5 }, { ...header, id: '../escape' }, { ...header, createdAt: 'today' }]) assert.throws(() => parse([], meta as any));
-  assert.throws(() => parse([message(0, 100, NaN)]), /boundary/);
+  const badTime = parse([message(0, 100, NaN)]);
+  assert.equal(badTime.records.length, 0);
+  assert.ok(badTime.problems.some(p => /Incomplete DSH/.test(p)));
   const parser = new DshParser(1);
   parser.line(JSON.stringify(header)); parser.line('{bad');
-  assert.throws(() => parser.finish(), /boundary/);
+  const torn = parser.finish();
+  assert.ok(torn.problems.some(p => /Malformed JSON/.test(p)));
+  assert.ok(torn.problems.some(p => /Incomplete DSH/.test(p)));
 });
 
 test('bad counters do not become zero and untrusted model/provider strings do not become keys', () => {
@@ -97,8 +100,9 @@ test('title changes update metadata and request context supplies attempt model/p
   assert.equal(result.records[0].model, 'deepseek-flash');
 });
 
-test('sequence gaps refuse accounting, message routes do not inherit a conflicting header', () => {
-  assert.throws(() => parse([request(0), message(2)]), /boundary/);
+test('sequence gaps report incomplete while retaining earlier calls; message routes do not inherit a conflicting header', () => {
+  const gapped = parse([request(0), message(2)]);
+  assert.ok(gapped.problems.some(p => /Incomplete DSH/.test(p)));
   const msg = message(1);
   msg.data.message.source = { provider: '<bad>', model: '__proto__' };
   const result = parse([request(0), msg]);
@@ -150,8 +154,8 @@ test('DSH pricing is route-specific, current-rate, with exact override precedenc
 test('mixed sources and peak/offpeak agree in overview, detail, CSV and UI', () => {
   const a = parse([request(0), message(1)]).records[0];
   const b = { ...a, id: a.id + '-next', evidence: undefined, ts: monday + 3 * 3600_000 };
-  const agy = { ...a, id: 'agy-id', evidence: undefined, source: 'antigravity' as const, model: 'gemini-1.5-flash', session: 'other' };
-  const data = aggregate({ a, b, agy });
+  const agy = { ...a, id: 'antigravity:agy-id', evidence: undefined, source: 'antigravity' as const, model: 'gemini-1.5-flash', session: 'other' };
+  const data = aggregate({ [a.id]: a, [b.id]: b, [agy.id]: agy });
   const pricing = new Pricing();
   const summary = summarize(data, pricing, monday);
   const dshModels = summary.models.filter(m => m.source === 'dsh');
@@ -194,7 +198,7 @@ test('the built-in DeepSeek account route is priced in dollars and the UI uses t
   assert.ok(!body.includes('Unpriced models'));
 });
 
-test('worker decompresses concatenated frames; scans skip fingerprints and persist downward corrections', { skip: !compress }, async () => {
+test('worker decompresses concatenated frames; scans skip fingerprints and persist downward corrections', async () => {
   const f = await fixture();
   const states: Record<string, FileState> = {};
   const one = await scanDsh(f.home, states);
@@ -205,13 +209,13 @@ test('worker decompresses concatenated frames; scans skip fingerprints and persi
   await f.write([request(0), message(1, 10)]);
   store.addRecords((await scanDsh(f.home, states)).records);
   assert.equal(store.data.records['dsh:session-fixture:1'].tokens.input, 10);
-  const frame1 = compress!(Buffer.from(JSON.stringify(header) + '\n' + JSON.stringify(request(0)) + '\n'));
-  const frame2 = compress!(Buffer.from(JSON.stringify(message(1)) + '\n'));
+  const frame1 = zstdCompressSync(Buffer.from(JSON.stringify(header) + '\n' + JSON.stringify(request(0)) + '\n'));
+  const frame2 = zstdCompressSync(Buffer.from(JSON.stringify(message(1)) + '\n'));
   await fs.writeFile(f.file, Buffer.concat([frame1, frame2]));
   assert.equal((await readDsh(f.file, 100)).records.length, 1);
 });
 
-test('truncated compression is kept as a problem of its fingerprint, a rewrite recovers, future formats retry later', { skip: !compress }, async () => {
+test('truncated compression is kept as a problem of its fingerprint, a rewrite recovers, future formats retry later', async () => {
   const f = await fixture();
   const states: Record<string, FileState> = {};
   await scanDsh(f.home, states);
@@ -232,10 +236,10 @@ test('truncated compression is kept as a problem of its fingerprint, a rewrite r
   assert.match((await scanDsh(f.home, states)).problems[0], /Unsupported highest/);
 });
 
-test('concatenated frames can split JSON lines and old decoder fingerprints are rescanned', { skip: !compress }, async () => {
+test('concatenated frames can split JSON lines and old decoder fingerprints are rescanned', async () => {
   const f = await fixture();
   const bytes = Buffer.from([header, request(0), message(1)].map(value => JSON.stringify(value)).join('\n') + '\n');
-  await fs.writeFile(f.file, Buffer.concat([bytes.subarray(0, 17), bytes.subarray(17, bytes.length - 11), bytes.subarray(bytes.length - 11)].map(part => compress!(part))));
+  await fs.writeFile(f.file, Buffer.concat([bytes.subarray(0, 17), bytes.subarray(17, bytes.length - 11), bytes.subarray(bytes.length - 11)].map(part => zstdCompressSync(part))));
   const states: Record<string, FileState> = {};
   const result = await scanDsh(f.home, states);
   assert.deepEqual(result.problems, []);
@@ -245,7 +249,7 @@ test('concatenated frames can split JSON lines and old decoder fingerprints are 
   assert.equal((await scanDsh(f.home, states)).changedFiles, 1);
 });
 
-test('deleted logs forget cursor only; source health and disabled collection retain budget history', { skip: !compress }, async () => {
+test('deleted logs forget cursor only; source health and disabled collection retain budget history', async () => {
   const f = await fixture();
   const file = path.join(f.home, 'usage.json'), store = await UsageStore.load(file);
   await refreshUsage(store, file, undefined, false, { source: 'dsh', dshHome: f.home });
@@ -269,24 +273,16 @@ test('missing explicit DSH root is incomplete, cancellation rejects, paths resol
   assert.ok(path.isAbsolute(dshHome('~/dsh')));
 });
 
-test('native zstd capability failure is reported without replacing saved records or cursors', async () => {
+test('fixed synthetic DSH v4 fixture decodes cleanly with native zstd', async () => {
   const dir = await temporaryDirectory('dsh-capability-');
   const sessionDir = path.join(dir, 'sessions', 'project', 'session-fixture');
   await fs.mkdir(sessionDir, { recursive: true });
   const file = path.join(sessionDir, 'session.v4.jsonl.zstd');
-  // Fixed, synthetic v4 fixture; keeps this test active even on Node 18 without compression support.
   await fs.writeFile(file, Buffer.from('KLUv/WAlAMUFACLMJB9QiaoDRsNIRLh2F7Acny+HXWQyw4IY11guz2Sm5pgQyHuvBKxbxlIOaVVvLIJ1TCEn6YzvGUGNg2Fw/KxkdONX9h+n2w96rMYWzS11kkaDgnQyb+yrqrl1kjZrjvEJrbGkE64HRvUJYJVZRaoGeUWgKBIIReKQ3oHzNW8Lo9/cKiCG4SAjItsfRquFVK9Ony2skw0A2NigvEu3abh1IxRIZ0kiqVZ11YlWu6ZQeFxwPrdoW5o=', 'base64'));
-  const prior: FileState = { size: 0, mtimeMs: 0, offset: 0, fingerprint: 'old', session: 'session-fixture' };
-  const states = { [file]: prior };
+  const states: Record<string, FileState> = {};
   const result = await scanDsh(dir, states);
-  if (typeof (zlib as any).createZstdDecompress === 'function') {
-    assert.equal(result.problems.length, 0);
-    assert.equal(result.records[0].tokens.input, 100);
-  } else {
-    assert.match(result.problems[0], /native zstd/);
-    assert.equal(result.records.length, 0);
-    assert.deepEqual(states[file], prior);
-  }
+  assert.equal(result.problems.length, 0);
+  assert.equal(result.records[0].tokens.input, 100);
 });
 
 test('v1 migration preserves baseline and v2 archive facts; v3 archive corruption never downgrades', async () => {
@@ -296,10 +292,10 @@ test('v1 migration preserves baseline and v2 archive facts; v3 archive corruptio
     const original = JSON.stringify({ version: 1, days: { '2026-11-16': { antigravity: { 'gemini-1.5-flash': { requests: 1, input: 100, output: 20, cacheRead: 10, cacheWrite: 0, cacheWrite1h: 0 } } } } });
     await fs.writeFile(path.join(dir, 'usage.json'), original);
     await fs.mkdir(path.join(dir, 'archive'));
-    const rec = { ...parse([message(0)]).records[0], source: 'antigravity' as const, evidence: undefined, id: 'archived', model: 'gemini-1.5-flash' };
-    await fs.writeFile(path.join(dir, 'archive', 'history-ledger-v2.json'), JSON.stringify({ version: 2, updatedAt: new Date(monday).toISOString(), records: { archived: rec }, days: aggregate({ archived: rec }).days }));
+    const rec = { ...parse([message(0)]).records[0], source: 'antigravity' as const, evidence: undefined, id: 'antigravity:archived', model: 'gemini-1.5-flash' };
+    await fs.writeFile(path.join(dir, 'archive', 'history-ledger-v2.json'), JSON.stringify({ version: 2, updatedAt: new Date(monday).toISOString(), records: { 'antigravity:archived': rec }, days: aggregate({ 'antigravity:archived': rec }).days }));
     await migrateLegacyStore();
-    const store = await UsageStore.load(sharedStoreFile());
+    const store = await UsageStore.load(sharedLegacyV3File());
     assert.equal(store.data.version, 3);
     assert.equal(summarize(store.data, new Pricing(), monday).tokensTotal, 130);
     assert.equal(Object.keys(store.data.records).length, 1);
@@ -310,7 +306,7 @@ test('v1 migration preserves baseline and v2 archive facts; v3 archive corruptio
   } finally { if (oldHome === undefined) delete process.env.AGY_TOKEN_TRACKER_HOME; else process.env.AGY_TOKEN_TRACKER_HOME = oldHome; }
 });
 
-test('recorded session paths cannot escape the configured root through symlinks', { skip: !compress }, async () => {
+test('recorded session paths cannot escape the configured root through symlinks', async () => {
   const f = await fixture(), outside = await fixture();
   const states: Record<string, FileState> = {};
   await scanDsh(f.home, states);
@@ -328,18 +324,18 @@ test('v2 migration is concurrent-safe, leaves old bytes intact, rejects corrupt/
   const dir = await temporaryDirectory('dsh-migrate-'), priorHome = process.env.AGY_TOKEN_TRACKER_HOME;
   process.env.AGY_TOKEN_TRACKER_HOME = dir;
   try {
-    const rec = { ...parse([message(0)]).records[0], source: 'antigravity', evidence: undefined, id: 'old', model: 'gemini-1.5-flash' };
-    const original = JSON.stringify({ version: 2, records: { old: rec }, ...aggregate({ old: rec } as any), files: {}, seen: {} });
+    const rec = { ...parse([message(0)]).records[0], source: 'antigravity', evidence: undefined, id: 'antigravity:old', model: 'gemini-1.5-flash' };
+    const original = JSON.stringify({ version: 2, records: { 'antigravity:old': rec }, ...aggregate({ 'antigravity:old': rec } as any), files: {}, seen: {} });
     await fs.writeFile(path.join(dir, 'usage-v2.json'), original);
     await Promise.all([migrateLegacyStore(), migrateLegacyStore()]);
-    const store = await UsageStore.load(sharedStoreFile());
+    const store = await UsageStore.load(sharedLegacyV3File());
     assert.equal(store.data.version, 3);
     assert.equal(await fs.readFile(path.join(dir, 'usage-v2.json'), 'utf8'), original);
     assert.equal(summarize(store.data, new Pricing(), monday).tokensTotal, 130);
-    await fs.writeFile(sharedStoreFile(), '{bad');
+    await fs.writeFile(sharedLegacyV3File(), '{bad');
     await assert.rejects(migrateLegacyStore());
-    assert.equal(await fs.readFile(sharedStoreFile(), 'utf8'), '{bad');
-    await fs.writeFile(sharedStoreFile(), '{"version":99,"days":{}}');
+    assert.equal(await fs.readFile(sharedLegacyV3File(), 'utf8'), '{bad');
+    await fs.writeFile(sharedLegacyV3File(), '{"version":99,"days":{}}');
     await assert.rejects(migrateLegacyStore(), /unsupported/);
   } finally { if (priorHome === undefined) delete process.env.AGY_TOKEN_TRACKER_HOME; else process.env.AGY_TOKEN_TRACKER_HOME = priorHome; }
 });
@@ -367,7 +363,7 @@ test('a broken current archive cannot quarantine the working file or downgrade t
   assert.equal(await fs.readFile(file, 'utf8'), '{broken store');
 });
 
-test('CLI dsh selection ignores unavailable Antigravity; invalid sources return 2', { skip: !compress }, async () => {
+test('CLI dsh selection ignores unavailable Antigravity; invalid sources return 2', async () => {
   const f = await fixture();
   const env = { ...process.env, AGY_TOKEN_TRACKER_HOME: path.join(f.home, 'store'), ANTIGRAVITY_HOME: path.join(f.home, 'missing') };
   const cli = path.join(__dirname, '..', 'src', 'cli.js');

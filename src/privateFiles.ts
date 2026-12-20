@@ -32,6 +32,21 @@ export const lostLock = (file: string): Error => new Error(`lost the lock on ${f
 
 const errorCode = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
+/** fsyncs a directory so renames into it survive power loss on POSIX; ignores platforms that disallow directory fsync. */
+export async function syncDir(dir: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(dir, 'r');
+    await handle.sync();
+  } catch (error) {
+    const code = errorCode(error);
+    if (code !== 'EINVAL' && code !== 'EPERM' && code !== 'EISDIR' && code !== 'EBADF') throw error;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 async function publishVia(temp: string, file: string, text: string, fence: Fence | undefined, staged: boolean): Promise<void> {
   try {
     const handle = await fs.open(temp, 'wx', 0o600);
@@ -39,6 +54,7 @@ async function publishVia(temp: string, file: string, text: string, fence: Fence
       try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
       await fence?.();
       await fs.rename(temp, file);
+      await syncDir(path.dirname(file));
     } finally {
       await fs.rm(temp, { force: true });
     }

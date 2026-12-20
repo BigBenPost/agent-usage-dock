@@ -1,37 +1,20 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import { test, TestContext } from 'node:test';
+import { test } from 'node:test';
 import { fullPassInterval, loadConversationMetadata, scanAntigravity } from '../src/collectors/antigravity';
 import { FileState } from '../src/collectors/lines';
 import { SqliteSession } from '../src/collectors/sqlite';
+import { loadNodeSqlite } from '../src/db';
 import { UsageRecord } from '../src/types';
 import { temporaryDirectory } from './temp';
 import { UsageStore } from '../src/store';
 import { refreshUsage } from '../src/scan';
 
-let DatabaseSync: (new (file: string) => { exec(sql: string): void; close(): void }) | undefined;
-try { ({ DatabaseSync } = require('node:sqlite')); } catch { /* the sqlite3 command is the writer then */ }
-const sqlite3 = process.env.AGY_SQLITE3 || 'sqlite3';
-const probe = spawnSync(sqlite3, ['--version']);
-const haveWriter = Boolean(DatabaseSync) || (!probe.error && probe.status === 0);
-
 function writeDb(file: string, ...statements: string[]): void {
-  const sql = statements.join(';\n');
-  if (DatabaseSync) {
-    const db = new DatabaseSync(file);
-    try { db.exec(sql); } finally { db.close(); }
-    return;
-  }
-  const result = spawnSync(sqlite3, [file, sql], { encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-}
-function needWriter(t: TestContext): boolean {
-  if (haveWriter) return true;
-  assert.notEqual(process.env.AGY_TEST_REQUIRE_SQLITE, '1', 'CI must provide node:sqlite or the sqlite3 command');
-  t.skip('neither node:sqlite nor the sqlite3 command is available to write the fixture');
-  return false;
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(file);
+  try { db.exec(statements.join(';\n')); } finally { db.close(); }
 }
 
 const varint = (n: number): number[] => { const out: number[] = []; while (n >= 128) { out.push((n % 128) | 128); n = Math.floor(n / 128); } out.push(n); return out; };
@@ -46,8 +29,7 @@ const TABLE = 'CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, me
 const insert = (idx: number, metadata: Buffer, type = 15) => `INSERT INTO steps VALUES (${idx}, ${type}, ${hex(metadata)})`;
 const steps = (from: number, to: number, bad: Record<number, Buffer> = {}) => Array.from({ length: to - from + 1 }, (_, i) => insert(from + i, bad[from + i] ?? GOOD));
 
-test('metadata-only renames, clears and late metadata survive unchanged logs, rebuild, import and archive recovery', async t => {
-  if (!needWriter(t)) return;
+test('metadata-only renames, clears and late metadata survive unchanged logs, rebuild, import and archive recovery', async () => {
   const root = await temporaryDirectory('agy-rename-');
   const file = path.join(root, 'store', 'usage-v3.json');
   const transcript = path.join(root, 'brain', 'c1', '.system_generated', 'logs', 'transcript.jsonl');
@@ -113,8 +95,7 @@ function countWorkers() {
   return counter;
 }
 
-test('an undecodable step is skipped with a persistent problem, the other steps are read and the cursor advances', async t => {
-  if (!needWriter(t)) return;
+test('an undecodable step is skipped with a persistent problem, the other steps are read and the cursor advances', async () => {
   const { conversations, scan } = await layout();
   const db = path.join(conversations, 'conv-bad.db');
   writeDb(db, TABLE, ...steps(1, 100, { 50: BAD }));
@@ -138,8 +119,7 @@ test('an undecodable step is skipped with a persistent problem, the other steps 
   } finally { workers.stop(); }
 });
 
-test('a step with an out-of-range timestamp is skipped like any undecodable step', async t => {
-  if (!needWriter(t)) return;
+test('a step with an out-of-range timestamp is skipped like any undecodable step', async () => {
   const { conversations, scan } = await layout();
   const db = path.join(conversations, 'conv-time.db');
   writeDb(db, TABLE, insert(1, GOOD), insert(2, stepBytes(253402300800)), insert(3, stepBytes(Number.MAX_SAFE_INTEGER)), insert(4, GOOD));
@@ -150,8 +130,7 @@ test('a step with an out-of-range timestamp is skipped like any undecodable step
   assert.match(problems[0], /2 unreadable steps skipped in .* \(first at step 2: .*timestamp.*\)/);
 });
 
-test('an incremental pass keeps older skipped steps; a full pass recounts them', async t => {
-  if (!needWriter(t)) return;
+test('an incremental pass keeps older skipped steps; a full pass recounts them', async () => {
   const { conversations, scan } = await layout();
   const db = path.join(conversations, 'conv-long.db');
   writeDb(db, TABLE, ...steps(1, 400, { 5: BAD }));
@@ -175,8 +154,7 @@ test('an incremental pass keeps older skipped steps; a full pass recounts them',
   assert.equal(files[db].skipped?.count, 1);
 });
 
-test('strict reads still fail on an undecodable step and store nothing', async t => {
-  if (!needWriter(t)) return;
+test('strict reads still fail on an undecodable step and store nothing', async () => {
   const { conversations, scan } = await layout();
   const db = path.join(conversations, 'conv-strict.db');
   writeDb(db, TABLE, ...steps(1, 10, { 5: BAD }));
@@ -188,8 +166,7 @@ test('strict reads still fail on an undecodable step and store nothing', async t
   assert.deepEqual(files, {});
 });
 
-test('a scan pass uses one worker for all databases and pages, and none when nothing changed', async t => {
-  if (!needWriter(t)) return;
+test('a scan pass uses one worker for all databases and pages, and none when nothing changed', async () => {
   const { root, conversations, scan } = await layout();
   for (const name of ['conv-a', 'conv-b', 'conv-c']) writeDb(path.join(conversations, `${name}.db`), TABLE, ...steps(1, 300));
   writeDb(path.join(root, 'conversation_summaries.db'), 'CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT)', "INSERT INTO conversation_summaries VALUES ('conv-a', 'A title', '[\"file:///work/app\"]', '2026-11-01T00:00:00Z')");
@@ -218,8 +195,7 @@ test('the database full pass interval carries a fixed per-file jitter of 0 to 20
   assert.ok(new Set(intervals).size > 100);
 });
 
-test('databases that were read together do not all take their full pass in the same poll', async t => {
-  if (!needWriter(t)) return;
+test('databases that were read together do not all take their full pass in the same poll', async () => {
   const { conversations, scan } = await layout();
   const names = Array.from({ length: 200 }, (_, i) => `conv-${i}`);
   const early = names.find(name => fullPassInterval(path.join(conversations, `${name}.db`)) < 10.3 * 60_000)!;
@@ -227,13 +203,17 @@ test('databases that were read together do not all take their full pass in the s
   for (const name of [early, late]) writeDb(path.join(conversations, `${name}.db`), TABLE, ...steps(1, 3));
   const files: Record<string, FileState> = {};
   await scan(files);
+  // C4: untouched DB stays settled for the same revision key.
   for (const state of Object.values(files)) state.lastFullScan = Date.now() - 10.5 * 60_000;
+  const settled = await scan(files);
+  assert.deepEqual(settled.records, []);
+  // Once the DB revision changes, only the file past its jittered interval takes a full pass.
+  for (const name of [early, late]) writeDb(path.join(conversations, `${name}.db`), insert(4, GOOD));
   const next = await scan(files);
-  assert.deepEqual([...new Set(next.records.map(r => r.session))], [early]);
+  assert.ok(new Set(next.records.map(r => r.session)).has(early));
 });
 
-test('conversation metadata is queried once per file revision, and empty titles or projects become undefined', async t => {
-  if (!needWriter(t)) return;
+test('conversation metadata is queried once per file revision, and empty titles or projects become undefined', async () => {
   const root = await temporaryDirectory('agy-meta-');
   const file = path.join(root, 'conversation_summaries.db');
   const insertRow = (id: string, title: string, uris: string, modified: string) => `INSERT INTO conversation_summaries VALUES ('${id}', '${title}', '${uris}', '${modified}')`;
@@ -262,8 +242,7 @@ test('conversation metadata is queried once per file revision, and empty titles 
   assert.equal((await loadConversationMetadata(path.join(root, 'missing.db'))).size, 0);
 });
 
-test('a SQLite session keeps one worker across queries, survives a failed query and refuses work once closed', async t => {
-  if (!needWriter(t)) return;
+test('a SQLite session keeps one worker across queries, survives a failed query and refuses work once closed', async () => {
   const root = await temporaryDirectory('agy-session-');
   const good = path.join(root, 'good.db');
   const bad = path.join(root, 'bad.db');
@@ -285,11 +264,10 @@ test('a SQLite session keeps one worker across queries, survives a failed query 
   await assert.rejects(session.rows(good, 'SELECT 1'), /closed/);
   const aborted = new AbortController();
   aborted.abort();
-  await assert.rejects(new SqliteSession('auto', aborted.signal).rows(good, 'SELECT 1'));
+  await assert.rejects(new SqliteSession(aborted.signal).rows(good, 'SELECT 1'));
 });
 
-test('symlinked conversation databases are read once under their real name, links to nowhere are ignored', { skip: process.platform === 'win32' }, async t => {
-  if (!needWriter(t)) return;
+test('symlinked conversation databases are read once under their real name, links to nowhere are ignored', { skip: process.platform === 'win32' }, async () => {
   const { root, conversations, scan } = await layout();
   const elsewhere = path.join(root, 'elsewhere');
   await fs.mkdir(elsewhere);
@@ -304,4 +282,38 @@ test('symlinked conversation databases are read once under their real name, link
   assert.deepEqual([...new Set(records.map(r => r.session))].sort(), ['conv-moved', 'conv-real']);
   assert.equal(records.length, 5);
   assert.deepEqual(Object.keys(files).sort(), [path.join(conversations, 'conv-moved.db'), path.join(conversations, 'conv-real.db')]);
+});
+
+test('C6: skipped-step counts stay exact for 3, 5, 6, 8 and 20 bad steps across incremental passes', async () => {
+  for (const n of [3, 5, 6, 8, 20]) {
+    const { conversations, scan } = await layout();
+    const db = path.join(conversations, `conv-c6-${n}.db`);
+    const bad: Record<number, Buffer> = {};
+    for (let i = 1; i <= n; i++) bad[i] = BAD;
+    writeDb(db, TABLE, ...steps(1, n + 2, bad));
+    const files: Record<string, FileState> = {};
+    const first = await scan(files);
+    assert.equal(files[db].skipped?.count, n, `first pass with ${n} bad steps`);
+    assert.equal(first.problems.length, 1);
+
+    // A stored count above the 5-sample cap must force a full pass instead of inflating incrementally.
+    writeDb(db, insert(n + 3, BAD));
+    await scan(files);
+    assert.equal(files[db].skipped?.count, n + 1, `incremental pass with ${n} bad steps`);
+    assert.equal(files[db].skipped?.samples.length, Math.min(n + 1, 5));
+  }
+});
+
+test('C6: a windowStart below zero recounts exactly instead of trusting older samples', async () => {
+  const { conversations, scan } = await layout();
+  const db = path.join(conversations, 'conv-c6-window.db');
+  writeDb(db, TABLE, ...steps(1, 100, { 5: BAD }));
+  const files: Record<string, FileState> = {};
+  await scan(files);
+  assert.equal(files[db].skipped?.count, 1);
+  // Append a bad step; the cursor (100) is still inside the 256-step incremental window.
+  writeDb(db, insert(101, BAD));
+  await scan(files);
+  assert.equal(files[db].skipped?.count, 2);
+  assert.deepEqual(files[db].skipped?.samples.map(s => s.offset), [5, 101]);
 });

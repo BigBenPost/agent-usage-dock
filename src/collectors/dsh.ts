@@ -1,7 +1,7 @@
 import { Dirent, existsSync, promises as fs } from 'fs';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
-import { describe, FileState, MAX_STATE_PROBLEMS, realFirst } from './lines';
+import { describe, FileState, MAX_STATE_PROBLEMS, type ProjectedFileState, realFirst } from './lines';
 import { DSH_PARSER_VERSION, DshResult } from './dshParser';
 import { isUsageRecord } from '../reconcile';
 import { UsageRecord } from '../types';
@@ -131,7 +131,12 @@ function summarizeProblems(problems: string[]): string[] {
  * that is not about the content (timeout, cancellation, a crashed worker, a file that changed during the scan, a log
  * generation this version does not know) stores nothing and is retried on the next scan.
  */
-export async function scanDsh(home: string, files: Record<string, FileState>, signal?: AbortSignal, read: typeof readDsh = readDsh) {
+export interface ScanDshOptions {
+  onRecord?: (rec: UsageRecord) => void;
+  onUnitComplete?: () => Promise<void> | void;
+}
+
+export async function scanDsh(home: string, files: Record<string, FileState>, signal?: AbortSignal, read: typeof readDsh = readDsh, options: ScanDshOptions = {}) {
   const problems: string[] = [], records: UsageRecord[] = [];
   let changedFiles = 0;
   const unreadable: string[] = [];
@@ -167,8 +172,10 @@ export async function scanDsh(home: string, files: Record<string, FileState>, si
       if (await fs.realpath(file) !== actual || stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs || stat.ino !== after.ino) throw new Error('DSH file changed during scan; retrying later');
       let invalid = 0;
       for (const record of result?.records ?? []) {
-        if (isUsageRecord(record, record.id)) records.push(record);
-        else invalid++;
+        if (isUsageRecord(record, record.id)) {
+          if (options.onRecord) options.onRecord(record);
+          else records.push(record);
+        } else invalid++;
       }
       own.push(...(result?.problems ?? []));
       if (invalid) own.push(`${invalid} usage record${invalid === 1 ? '' : 's'} failed validation and ${invalid === 1 ? 'was' : 'were'} skipped`);
@@ -181,6 +188,7 @@ export async function scanDsh(home: string, files: Record<string, FileState>, si
       if (signal?.aborted) throw err;
       problems.push(file + ': ' + (err instanceof Error ? err.message : String(err)));
     }
+    if (options.onUnitComplete) await options.onUnitComplete();
   }
   return { records, problems, changedFiles };
 }
@@ -192,7 +200,7 @@ export interface RecordedDshSession {
   firstPrompt?: string;
 }
 
-export async function recordedDshSession(files: Record<string, FileState>, id: string, home: string, cached?: RecordedDshSession, signal?: AbortSignal): Promise<RecordedDshSession | undefined> {
+export async function recordedDshSession(files: Record<string, ProjectedFileState>, id: string, home: string, cached?: RecordedDshSession, signal?: AbortSignal): Promise<RecordedDshSession | undefined> {
   const root = await fs.realpath(path.join(home, 'sessions')).catch(() => undefined);
   if (!root) return undefined;
   for (const [file, state] of Object.entries(files)) {

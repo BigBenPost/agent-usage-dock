@@ -125,7 +125,7 @@ test('a lock names its owner as <pid>-<uuid> for older releases, and keeps the h
   const file = await newFile();
   const lock = await acquireFileLock(file);
   const dir = `${file}.lock`;
-  assert.match(await fs.readFile(path.join(dir, 'owner'), 'utf8'), /^\d+-[0-9a-f-]{36}$/);
+  assert.match(await fs.readFile(path.join(dir, 'owner'), 'utf8'), /^\d+-\d+-[0-9a-f-]{36}$/);
   assert.equal(Number((await fs.readFile(path.join(dir, 'owner'), 'utf8')).split('-')[0]), process.pid);
   const info = JSON.parse(await fs.readFile(path.join(dir, 'info'), 'utf8'));
   assert.equal(typeof info.host, 'string');

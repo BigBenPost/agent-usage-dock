@@ -138,6 +138,21 @@ test('UTC/local double-count guard blocks folded daily when dock holds event-lev
   assert.equal(store.data.records['cursor:daily:2025-10-24:composer-2.5'], undefined, 'day - 1 blocked when monitor events empty');
   assert.equal(store.data.records['cursor:daily:2025-10-25:composer-2.5'], undefined, 'overlap day blocked');
   assert.equal(store.data.records['cursor:daily:2025-10-26:composer-2.5'], undefined, 'day + 1 blocked when monitor events empty');
+
+  // S1: adjacent day - 1 / day + 1 guard must ALSO apply when incoming events are present.
+  await fs.writeFile(ledgerPath, JSON.stringify(monitorLedger([
+    ev('2025-11-10T10:00:00.000Z', 'composer-2.5', [100, 10, 0, 0], 'c-later'),
+  ], {
+    '2025-10-21': { 'composer-2.5': { requests: 1, input: 100, output: 10, cacheRead: 0, cacheWrite: 0 } },
+    '2025-10-24': { 'composer-2.5': { requests: 2, input: 200, output: 20, cacheRead: 0, cacheWrite: 0 } },
+    '2025-10-26': { 'composer-2.5': { requests: 2, input: 200, output: 20, cacheRead: 0, cacheWrite: 0 } },
+  })));
+  await refreshUsage(store, storeFile, undefined, false, {
+    source: 'cursor', cursorSyncEnabled: true, cursorSyncIntervalHours: 0, cursorMonitorHome: monitorHome, now: T('2026-12-09T11:00:00Z'),
+  });
+  assert.ok(store.data.records['cursor:daily:2025-10-21:composer-2.5'], 'non-adjacent day before cutoff imports cleanly');
+  assert.equal(store.data.records['cursor:daily:2025-10-24:composer-2.5'], undefined, 'S1: day - 1 blocked even with incoming events');
+  assert.equal(store.data.records['cursor:daily:2025-10-26:composer-2.5'], undefined, 'S1: day + 1 blocked even with incoming events');
 });
 
 test('account switch preserves earlier history, records previousAccount/accountChangedAt, and keeps status ok', async () => {
@@ -374,8 +389,15 @@ test('CLI flush --source cursor and import with folded daily buckets both work e
   });
   assert.equal(imported.status, 0, imported.stderr);
   assert.match(imported.stdout, /2 new records added/);
-  const importedStore = await UsageStore.load(path.join(sharedImport, 'usage-v3.json'));
-  assert.equal(importedStore.data.days['2025-09-10'].cursor!['composer-2.5'].requests, 4);
+  const { loadNodeSqlite, loadStoreData } = await import('../src/db');
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(path.join(sharedImport, 'usage.db'), { readOnly: true });
+  try {
+    const loaded = loadStoreData(db);
+    assert.equal(loaded.data.days['2025-09-10'].cursor!['composer-2.5'].requests, 4);
+  } finally {
+    db.close();
+  }
 });
 
 test('fast-path sameRecord and sameAccounting match exact semantics with and without evidence or requests', () => {

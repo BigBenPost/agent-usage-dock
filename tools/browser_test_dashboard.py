@@ -33,8 +33,17 @@ const {summarize}=require('./out/src/summary');
 const {Pricing}=require('./out/src/pricing');
 const {normalizeConfig}=require('./out/src/configValues');
 const cfg=normalizeConfig({});
-const facts=aggregate({one:{id:'one',source:'antigravity',day:'2026-11-22',model:'gemini-1.5-flash',session:'s',tokens:{input:100,output:10,cacheRead:0,cacheWrite:0,cacheWrite1h:0}}});
-const summary=summarize(facts,new Pricing(),Date.parse('2026-11-22'));
+const facts=aggregate({'antigravity:one':{id:'antigravity:one',source:'antigravity',day:'2026-11-22',model:'gemini-1.5-flash',session:'s',tokens:{input:100,output:10,cacheRead:0,cacheWrite:0,cacheWrite1h:0}}});
+const summary=summarize({
+  ...facts,
+  sourceHealth:{opencode:{status:'ok',root:'/home/user/.local/share/opencode',attemptedAt:'2026-11-22T08:00:00Z',succeededAt:'2026-11-22T08:00:00Z',problems:[]}},
+  storage:{
+    ledger:'/home/user/.agent-usage-dock/usage.db',
+    archive:'/home/user/.agent-usage-dock/archive',
+    deviceId:'dev-box-0123abcd',
+    importedDevices:{'peer-box-89abcdef':{lastImportedAt:'2026-11-22T08:00:00Z',recordsAdded:1234,totalImported:5678}},
+  },
+},new Pricing(),Date.parse('2026-11-22'));
 process.stdout.write(JSON.stringify({page:renderPage(summary,cfg),body:renderBody(summary,cfg)}));
 """
 
@@ -49,7 +58,7 @@ const ts=Date.parse('2026-11-22T08:00:00Z');
 const cfg=normalizeConfig({tokenBudgetLimit:1});
 const model='local-model-'+'abc'.repeat(27);
 const pricing=new Pricing({[model]:{input:2,output:10}});
-const records=Array.from({length:22},(_,i)=>({id:'r'+i,source:i<4?'antigravity':'codex',
+const records=Array.from({length:22},(_,i)=>({id:(i<4?'antigravity':'codex')+':r'+i,source:i<4?'antigravity':'codex',
   day:'2026-11-22',model,session:'s'+i,ts:ts+i*1000,
   tokens:{input:2e6+i,output:1e6,cacheRead:0,cacheWrite:0,cacheWrite1h:0}}));
 const facts=aggregate(Object.fromEntries(records.map(record=>[record.id,record])));
@@ -113,6 +122,12 @@ class DashboardBrowserTests(unittest.TestCase):
                 page.add_init_script("window.messages=[];window.acquireVsCodeApi=()=>({getState:()=>null,setState:()=>{},postMessage:m=>window.messages.push(m)});")
                 page.goto("http://127.0.0.1/dashboard")
                 self.assertEqual(page.evaluate("window.messages[0].type"), "ready")
+                self.assertIn("OpenCode", page.locator("[data-key='collection-status']").text_content())
+                storage_text = page.locator("[data-key='storage-details']").text_content()
+                self.assertIn("dev-box-0123abcd", storage_text)
+                self.assertIn("peer-box-89abcdef", storage_text)
+                self.assertIn("+1,234", storage_text)
+                self.assertIn("total 5,678", storage_text)
                 page.locator(".scard-main").click()
                 self.assertTrue(page.locator("#app").evaluate("e=>e.inert"))
                 page.keyboard.press("Tab")
@@ -247,10 +262,10 @@ for (let i = 0; i < 18; i++) {
     days: { '2026-11-22': { 'gpt-5.5': bucket(1, 1e5, 5e4) } },
   };
 }
-const cfg = normalizeConfig({ dashboardTheme: 'auto', timeZone: 'SGT', correctionFactor: 1.5, claudeHome: claudeDir, codexHome: path.join(tmpDir, 'codex'), antigravityHome: path.join(tmpDir, 'agy'), dshHome: path.join(tmpDir, 'dsh') });
+const cfg = normalizeConfig({ dashboardTheme: 'auto', timeZone: 'SGT', correctionFactor: 1.5, claudeHome: claudeDir, codexHome: path.join(tmpDir, 'codex'), antigravityHome: path.join(tmpDir, 'agy'), dshHome: path.join(tmpDir, 'dsh'), opencodeHome: path.join(tmpDir, 'opencode'), cursorMonitorHome: path.join(tmpDir, 'cursor-monitor') });
 const legacy = { days: { '2026-09-05': { claude: { 'claude-sonnet-5-5': bucket(1, 1e6, 0) } } }, before: Date.parse('2026-09-06T00:00:00Z') };
 (async () => {
-  const snap = await buildOfflineSnapshot({ days, sessions, firstDay: '2026-09-05', legacy, files: { [path.join(projDir, 'cross.jsonl')]: { size: 10, offset: 10, mtimeMs: now - 10000, source: 'claude', session: 'cross' } } }, cfg, { pluginVersion: '1.3.0', now, resolvedTheme: 'dark' });
+  const snap = await buildOfflineSnapshot({ days, sessions, firstDay: '2026-09-05', legacy, files: { [path.join(projDir, 'cross.jsonl')]: { size: 10, offset: 10, mtimeMs: now - 10000, source: 'claude', session: 'cross' } } }, cfg, { pluginVersion: '1.5.0', now, resolvedTheme: 'dark' });
   const html = renderOfflineHtml(snap);
   fs.writeFileSync(path.join(tmpDir, 'offline-export.html'), html, 'utf8');
 })();

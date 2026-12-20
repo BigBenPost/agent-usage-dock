@@ -112,9 +112,8 @@ export function parseCursorLedger(value: unknown): ParsedCursorLedger {
 
 /**
  * Converts monitor folded `daily` buckets into Cursor UsageRecords while guarding against UTC/local double-counting:
- * a day is imported only when dock holds zero event-level Cursor records on that day and, if events are present,
- * strictly before `earliestEventUtcDay - 1 day` (or, when events are empty, with zero held event-level Cursor records
- * on `day - 1`, `day`, and `day + 1`).
+ * a day is imported only when dock holds zero event-level Cursor records on `day - 1`, `day`, or `day + 1`,
+ * and (when incoming events are present) strictly before `earliestEventUtcDay - 1 day`.
  */
 export function cursorDailyRecords(
   daily: Record<string, Record<string, TokenBucket>>,
@@ -134,12 +133,8 @@ export function cursorDailyRecords(
   const cutoffDay = earliestEventUtcDay ? shiftDay(earliestEventUtcDay, -1) : undefined;
   const out: UsageRecord[] = [];
   for (const day of Object.keys(daily).sort(compareCodeUnits)) {
-    if (heldEventDays.has(day)) continue;
-    if (cutoffDay !== undefined) {
-      if (!(day < cutoffDay)) continue;
-    } else if (heldEventDays.has(shiftDay(day, -1)) || heldEventDays.has(shiftDay(day, 1))) {
-      continue;
-    }
+    if (heldEventDays.has(day) || heldEventDays.has(shiftDay(day, -1)) || heldEventDays.has(shiftDay(day, 1))) continue;
+    if (cutoffDay !== undefined && !(day < cutoffDay)) continue;
     const byModel = daily[day];
     for (const model of Object.keys(byModel).sort(compareCodeUnits)) {
       const bucket = byModel[model];

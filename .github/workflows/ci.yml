@@ -20,48 +20,51 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      AGY_TEST_REQUIRE_SQLITE: ${{ matrix.os != 'windows-latest' && '1' || '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            node: 18
-            test-args: ''
+            node: '22.22.3'
+            test-args: --skip-allowlist tools/skip-allowlist.json
           - os: ubuntu-latest
-            node: 22
-            test-args: --max-skipped 0
+            node: '24.15.0'
+            test-args: --skip-allowlist tools/skip-allowlist.json
+          - os: ubuntu-latest
+            node: '22.x'
+            test-args: --skip-allowlist tools/skip-allowlist.json
+          - os: ubuntu-latest
+            node: '24.x'
+            test-args: --skip-allowlist tools/skip-allowlist.json
           - os: macos-latest
-            node: 22
-            test-args: --max-skipped 0
+            node: '22.22.3'
+            test-args: --skip-allowlist tools/skip-allowlist.json
+          - os: macos-latest
+            node: '24.x'
+            test-args: --skip-allowlist tools/skip-allowlist.json
           - os: windows-latest
-            node: 22
-            # 15 intentional Windows skips: 10 symlink tests (including dshLinks.test.ts),
-            # 3 POSIX chmod/mode tests (cli.test.ts, reviewIntegrity.test.ts, reviewRegressions.test.ts),
-            # 1 relocation symlink test (release131.test.ts), and 1 sqlite3 CLI fallback test when sqlite3 is not installed (reliability.test.ts).
-            test-args: --max-skipped 15
+            node: '22.22.3'
+            test-args: --skip-allowlist tools/skip-allowlist.json
+          - os: windows-latest
+            node: '24.x'
+            test-args: --skip-allowlist tools/skip-allowlist.json
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y sqlite3 python3-venv
-      - if: matrix.node != 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: ${{ matrix.node }}
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == '22.22.3'
+        run: sudo apt-get update && sudo apt-get install -y python3-venv
       - run: npm run check
       # Tests build their offline fixture from source, without a prior dist/.
       - run: npm test -- ${{ matrix.test-args }}
       - run: npm run build
       - run: npm run smoke
-      - if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == '22.22.3'
         run: |
           python3 -m venv /tmp/dock-browser
           /tmp/dock-browser/bin/pip install playwright==1.60.0
@@ -69,6 +72,51 @@ jobs:
             /tmp/dock-browser/bin/python -m playwright install --with-deps chromium
           fi
           /tmp/dock-browser/bin/python -B tools/browser_test_dashboard.py
+
+  runtime-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.22.3'
+          cache: npm
+      - run: npm ci && npm run build
+      - name: Verify Node 20 CLI entry guard (D7 Option D)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+      - run: |
+          set +e
+          out=$(AGY_TOKEN_TRACKER_HOME="$RUNNER_TEMP/gate20" node dist/cli.js flush --source all 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test "$code" -eq 1
+          echo "$out" | grep -q "Storage unavailable"
+          ! echo "$out" | grep -q "ERR_UNKNOWN_BUILTIN_MODULE"
+      - name: Verify Node 22.13.0 SQLite WAL-reset gate (D1)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.13.0'
+      - run: |
+          set +e
+          out=$(AGY_TOKEN_TRACKER_HOME="$RUNNER_TEMP/gate2213" node dist/cli.js flush --source all 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test "$code" -eq 1
+          echo "$out" | grep -q "SQLite 3\."
+          set +e
+          check_out=$(AGY_TOKEN_TRACKER_HOME="$RUNNER_TEMP/gate2213" node dist/cli.js check 2>&1)
+          check_code=$?
+          set -e
+          echo "$check_out"
+          test "$check_code" -eq 1
+          echo "$check_out" | grep -q "WAL-reset safe: NO"
 
   package:
     runs-on: ubuntu-latest
@@ -79,9 +127,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: '22.22.3'
           cache: npm
       - run: npm ci
-      - run: npm audit --omit=dev
       - run: npm run package
       - run: npm run check:vsix

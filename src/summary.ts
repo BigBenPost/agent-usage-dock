@@ -27,13 +27,16 @@ export const FAMILIES: readonly ModelFamily[] = ['gemini', 'opus', 'gpt', 'deeps
 export const zeroFamilies = (): Record<ModelFamily, number> => Object.fromEntries(FAMILIES.map((family) => [family, 0])) as Record<ModelFamily, number>;
 
 /** The DSH log records DeepSeek under its alias, so the UI uses the canonical model id. Raw ids stay in the store and CSV. */
-const MODEL_ALIASES: Record<string, string> = { 'deepseek-flash': 'deepseek-v4.1-flash' };
+const MODEL_ALIASES = new Map<string, string>([['deepseek-flash', 'deepseek-v4.1-flash']]);
 
 /**
  * The name the page shows, and the name that puts a model's rows together: the alias, or the name the price lookup uses (lower case,
  * without prefixes, dates and marks, `claude-opus-4.6` as `claude-opus-4-6`), so one model reads the same in every tool.
  */
-export const modelLabel = (model: string): string => MODEL_ALIASES[model] ?? referenceModel(model);
+export const modelLabel = (model: string): string => {
+  const reference = referenceModel(model);
+  return MODEL_ALIASES.get(model) ?? MODEL_ALIASES.get(reference) ?? reference;
+};
 
 export interface DayRow {
   day: string;
@@ -189,12 +192,13 @@ export interface SummaryInput {
   cursorSync?: import('./store').StoreData['cursorSync'];
   health?: { root: string; attemptedAt: string; succeededAt?: string; problems: string[] };
   legacy?: { days: Record<string, DayRecord>; before: number };
+  legacyHistory?: boolean;
   sessions?: Record<string, SessionRecord>;
   firstDay?: string;
   /** Keys of the sessions that look in use. */
   active?: ReadonlySet<string>;
   /** Where the ledger and its archive are kept, which the page names. `health.root` is the folder of the Antigravity logs, not these. */
-  storage?: { ledger: string; archive: string };
+  storage?: { ledger: string; archive: string; deviceId?: string; importedDevices?: Record<string, import('./store').ImportedDeviceRecord> };
 }
 
 export interface Summary {
@@ -245,21 +249,22 @@ function summarizeSessions(sessions: Record<string, SessionRecord>, month: strin
   const rows: SessionRow[] = [];
   for (const [key, s] of Object.entries(sessions)) {
     const row: SessionRow = { key, source: s.source, id: s.id, title: s.title, project: s.project, first: s.first, last: s.last, models: [], tokens: emptyBucket(), cost: 0, unpriced: false, active: active.has(key) };
-    const models = new Set<string>();
+    const modelCosts = new Map<string, number>();
     for (const [day, byModel] of Object.entries(s.days)) {
       if (!day.startsWith(month)) continue;
       for (const [key, bucket] of Object.entries(byModel)) {
         const { model } = bucketIdentity(s.source, key);
         if (!bucketHasUsage(bucket)) continue;
         addBucket(row.tokens, bucket);
-        models.add(model);
         const quote = quoteBucket(pricing, s.source, key, bucket);
         if (quote.unpriced) row.unpriced = true;
         row.cost += quote.cost ?? 0;
+        modelCosts.set(model, (modelCosts.get(model) ?? 0) + (quote.cost ?? 0));
       }
     }
     if (!bucketHasUsage(row.tokens)) continue;
-    row.models = [...models].sort();
+    // Order models by cost descending (tie-break alphabetically) so card dots match the popup's costliest model (R8).
+    row.models = [...modelCosts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([m]) => m);
     rows.push(row);
   }
   const sessionTokens = (r: SessionRow) => r.tokens.input + r.tokens.cacheRead + r.tokens.cacheWrite + r.tokens.cacheWrite1h + r.tokens.output;
@@ -292,7 +297,7 @@ export function hasCollectionAttention(s: Pick<Summary, 'health' | 'sourceHealth
 }
 
 /** Prices one UTC month: the one `now` falls in, or `selected`. */
-export function summarize({ days, sessions, firstDay, health, sourceHealth, cursorSync, legacy, storage, active = new Set() }: SummaryInput, pricing: Pricing, now = Date.now(), selected?: string): Summary {
+export function summarize({ days, sessions, firstDay, health, sourceHealth, cursorSync, legacy, legacyHistory, storage, active = new Set() }: SummaryInput, pricing: Pricing, now = Date.now(), selected?: string): Summary {
   const today = new Date(now).toISOString().slice(0, 10);
   const currentMonth = today.slice(0, 7);
   const month = selected ?? currentMonth;
@@ -334,6 +339,8 @@ export function summarize({ days, sessions, firstDay, health, sourceHealth, curs
         if (!m) {
           m = { source, model, tokens: emptyBucket(), rate: quote.rate };
           models.set(key, m);
+        } else if (!m.rate && quote.rate) {
+          m.rate = quote.rate;
         }
         addBucket(m.tokens, bucket);
         addPricingPart(m.pricingParts ??= [], provider, quote, bucket);
@@ -370,7 +377,7 @@ export function summarize({ days, sessions, firstDay, health, sourceHealth, curs
   const totalRequests = tokensBucket.requests;
 
   return {
-    health, sourceHealth, cursorSync, storage, legacyHistory: !!legacy && Object.keys(legacy.days).length > 0,
+    health, sourceHealth, cursorSync, storage, legacyHistory: legacyHistory ?? (!!legacy && Object.keys(legacy.days).length > 0),
     month,
     isCurrent,
     months: monthsWithUsage(days, currentMonth, month),

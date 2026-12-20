@@ -56,6 +56,7 @@ function variants(): { bodies: string[]; details: string[] } {
     }
   }
   bodies.push(renderBody(summarize({ days: { '2026-10-02': { claude: { 'claude-opus-4-6': bucket(1e6) } } }, sessions: {} }, pricing, Date.parse('2026-10-03T10:00:00Z')), normalizeConfig({})));
+  bodies.push(renderBody(summarize({ days: { '2026-10-02': { dsh: { [JSON.stringify(['deepseek-account', 'deepseek-flash', 'offpeak'])]: bucket(1e6) } } }, sessions: {} }, pricing, Date.parse('2026-10-03T10:00:00Z')), normalizeConfig({})));
   bodies.push(renderBody(summarize({ days: {}, sessions: {} }, pricing, NOW), normalizeConfig({})));
   bodies.push(renderBody(summarize({ days: {}, sessions: {} }, pricing, NOW, '2026-09'), normalizeConfig({})));
   const details: string[] = [renderSessionMissing(), renderSessionError()];

@@ -382,6 +382,11 @@ export const SCRIPT = `${HOVER_SCRIPT}
         var fallback = app.querySelector('.session-pages button:not([disabled])') || app.querySelector('[data-focus="session-sort"]') || app.querySelector('[data-month-select]');
         (target || fallback || app).focus({ preventScroll: true });
       }
+    } else if (m.type === 'stamps' && m.stamps && typeof m.stamps === 'object') {
+      Object.keys(m.stamps).forEach(function (id) {
+        var el = app.querySelector('[data-stamp-id="' + CSS.escape(id) + '"]');
+        if (el && typeof m.stamps[id] === 'string') el.textContent = m.stamps[id];
+      });
     } else if (m.type === 'detail' && m.key === state.openKey && typeof m.html === 'string') {
       detail = { key: m.key, html: m.html };
       showPopup();

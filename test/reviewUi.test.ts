@@ -155,6 +155,32 @@ test('DSH tokens at the peak and the off-peak tier are two rates, and the hover 
   assert.deepEqual([input.rate, input.hover], ['mixed', 'Input: 3,000,000 tokens at mixed rates\n$0.15 per 1M · DSH (deepseek-account, off-peak) · 2,000,000 tokens\n$0.3 per 1M · DSH (deepseek-account, peak) · 1,000,000 tokens']);
   assert.deepEqual([output.rate, output.hover], ['$1.2', 'Output: 1,000,000 tokens at $1.2 per 1M'], 'a kind only the peak tier used has one rate');
   assert.equal(card.querySelector('.srow1 .cost')!.textContent, '$1.80', '1M input at $0.30 and 1M output at $1.20 at the peak, 2M input at half of $0.30 off peak');
+  const fold = card.querySelector('details.rate-parts')!;
+  assert.ok(fold, 'peak/off-peak breakdown is folded in a disclosure');
+  assert.equal(fold.hasAttribute('open'), false, 'collapsed by default so the card matches peer card height');
+  assert.equal(fold.getAttribute('data-key'), 'pricing-parts-deepseek-v4.1-flash');
+  assert.equal(fold.querySelector('summary')!.getAttribute('data-focus'), 'pricing-parts-deepseek-v4.1-flash-toggle');
+  assert.equal(fold.querySelector('summary .rate-foot')!.textContent, 'Per 1M tokens · built in');
+  assert.equal(fold.querySelector('summary .rate-parts-label')!.textContent, 'Peak & off-peak');
+  assert.equal(fold.querySelectorAll(':scope > .rate-foot').length, 2);
+});
+
+test('DSH single-tier and custom route disclosures show their concise label and collapse by default', () => {
+  const offpeakOnly = modelsPage({ '2026-10-20': { dsh: { [JSON.stringify(['deepseek-account', 'deepseek-flash', 'offpeak'])]: used(3, { input: 1e6 }) } } });
+  const offpeakFold = cardOf(offpeakOnly, 'deepseek-v4.1-flash').querySelector('details.rate-parts')!;
+  assert.equal(offpeakFold.hasAttribute('open'), false);
+  assert.equal(offpeakFold.querySelector('.rate-parts-label')!.textContent, 'Off-peak');
+
+  const peakOnly = modelsPage({ '2026-10-20': { dsh: { [JSON.stringify(['deepseek-account', 'deepseek-flash', 'peak'])]: used(2, { input: 1e6 }) } } });
+  const peakFold = cardOf(peakOnly, 'deepseek-v4.1-flash').querySelector('details.rate-parts')!;
+  assert.equal(peakFold.hasAttribute('open'), false);
+  assert.equal(peakFold.querySelector('.rate-parts-label')!.textContent, 'Peak');
+
+  const customRoute = modelsPage({ '2026-10-20': { dsh: { [JSON.stringify(['proxy', 'deepseek-flash', 'fixed'])]: used(1, { input: 1e6 }) } } });
+  const customFold = cardOf(customRoute, 'deepseek-v4.1-flash').querySelector('details.rate-parts')!;
+  assert.equal(customFold.hasAttribute('open'), false);
+  assert.equal(customFold.querySelector('summary .rate-foot'), null, 'unpriced custom route has no source line');
+  assert.equal(customFold.querySelector('.rate-parts-label')!.textContent, 'Route details');
 });
 
 test('a model whose tools price it alike prints the same card as before: one rate per tile, no mixed, the usual source line', () => {

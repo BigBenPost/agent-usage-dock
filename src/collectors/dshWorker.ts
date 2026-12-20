@@ -1,17 +1,20 @@
 import { createReadStream, promises as fs } from 'fs';
 import { Transform } from 'stream';
 import { parentPort, workerData } from 'worker_threads';
+import * as zlib from 'zlib';
 import { DshContentError, DshParser } from './dshParser';
 import { splitLines } from './dshLines';
 
 type Decoder = Transform & { bytesWritten: number };
 
-async function* decodeFrames(file: string, create: () => Decoder): AsyncGenerator<Buffer> {
+const createZstd = (): Decoder => (zlib as unknown as { createZstdDecompress: () => Decoder }).createZstdDecompress();
+
+async function* decodeFrames(file: string): AsyncGenerator<Buffer> {
   const { size } = await fs.stat(file);
   let offset = 0;
   while (offset < size) {
     const input = createReadStream(file, { start: offset });
-    const decoded = input.pipe(create());
+    const decoded = input.pipe(createZstd());
     input.on('error', err => decoded.destroy(err));
     try {
       for await (const chunk of decoded) yield chunk;
@@ -23,10 +26,8 @@ async function* decodeFrames(file: string, create: () => Decoder): AsyncGenerato
 }
 
 async function run() {
-  const create = (require('zlib') as { createZstdDecompress?: () => Decoder }).createZstdDecompress;
-  if (!create) throw new Error('DSH requires native zstd decompression in this runtime');
   const parser = new DshParser(workerData.revision, workerData.inspect);
-  for await (const line of splitLines(decodeFrames(workerData.file, create))) parser.line(line);
+  for await (const line of splitLines(decodeFrames(workerData.file))) parser.line(line);
   return parser.finish();
 }
 

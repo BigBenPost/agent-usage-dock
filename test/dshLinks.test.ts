@@ -79,7 +79,14 @@ test('DSH follows contained links once, reports unsafe or broken links, keeps cu
   });
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.match(run.stdout, /DSH: Incomplete/);
-  const stored = JSON.parse(await fs.readFile(path.join(shared, 'usage-v3.json'), 'utf8'));
-  assert.equal(stored.sourceHealth.dsh.status, 'incomplete');
-  assert.equal(Object.keys(stored.records).length, 0);
+  const { loadNodeSqlite, loadStoreData } = await import('../src/db');
+  const { DatabaseSync } = loadNodeSqlite();
+  const db = new DatabaseSync(path.join(shared, 'usage.db'), { readOnly: true });
+  try {
+    const stored = loadStoreData(db).data;
+    assert.equal(stored.sourceHealth?.dsh?.status, 'incomplete');
+    assert.equal(Object.keys(stored.records).length, 0);
+  } finally {
+    db.close();
+  }
 });

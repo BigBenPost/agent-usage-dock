@@ -14,7 +14,7 @@ export function preferredRecord(a: UsageRecord, b: UsageRecord): UsageRecord {
     evidence: { ...(winner.evidence ?? meta.evidence!), antigravityMetadataAt: meta.evidence!.antigravityMetadataAt } };
 }
 
-function preferredMetadata(a: UsageRecord, b: UsageRecord): UsageRecord | undefined {
+export function preferredMetadata(a: UsageRecord, b: UsageRecord): UsageRecord | undefined {
   const at = a.evidence?.antigravityMetadataAt ?? -1;
   const bt = b.evidence?.antigravityMetadataAt ?? -1;
   if (at < 0 && bt < 0) return undefined;
@@ -230,7 +230,7 @@ export function joinBaseline(legacy: LegacyBaseline | undefined, apart: Record<s
 }
 
 /** Takes one request out of the totals an older store counted, the same model first: what the logs still hold is not counted twice. */
-function consume(models: Record<string, TokenBucket>, rec: UsageRecord): void {
+export function consume(models: Record<string, TokenBucket>, rec: UsageRecord): void {
   const keys = Object.keys(models).sort((a, b) => Number(b === rec.model) - Number(a === rec.model) || compareCodeUnits(a, b));
   const pending = { requests: rec.requests ?? 1, ...rec.tokens };
   for (const key of keys) {
@@ -239,6 +239,71 @@ function consume(models: Record<string, TokenBucket>, rec: UsageRecord): void {
       const covered = Math.min(old[k], pending[k]); old[k] -= covered; pending[k] -= covered;
     }
   }
+}
+
+export interface ScopedCanonicalResult {
+  kept: Record<string, UsageRecord>;
+  removedIds: string[];
+  updatedIds: string[];
+  problems: string[];
+}
+
+/**
+ * Runs exact DSH or Codex alias reconciliation over a single source's records.
+ * Under D9's `source:` prefix invariant, both rules are strictly intra-source.
+ */
+export function canonicalSourceRecords(source: 'codex' | 'dsh', records: Record<string, UsageRecord>): ScopedCanonicalResult {
+  const removedIds: string[] = [];
+  const updatedIds: string[] = [];
+  const problems: string[] = [];
+  const kept: Record<string, UsageRecord> = {};
+
+  if (source === 'dsh') {
+    const aliases = new Map<string, string>();
+    for (const rec of Object.values(records)) {
+      if (!isUsageRecord(rec, rec.id)) throw new Error('Invalid accounting record');
+      const call = rec.evidence?.dshCall;
+      if (!call) continue;
+      for (const seq of call.sequences) {
+        const id = 'dsh:' + rec.session + ':' + seq;
+        const prior = aliases.get(id);
+        if (prior && prior !== rec.id) {
+          throw new Error(`Conflicting DSH call identity evidence: ${prior}, ${rec.id}`);
+        }
+        aliases.set(id, rec.id);
+      }
+    }
+    for (const rec of Object.values(records)) {
+      if (aliases.has(rec.id) && aliases.get(rec.id) !== rec.id) {
+        removedIds.push(rec.id);
+        continue;
+      }
+      kept[rec.id] = rec;
+    }
+    return { kept, removedIds, updatedIds, problems };
+  }
+
+  for (const rec of Object.values(records)) {
+    if (!isUsageRecord(rec, rec.id)) throw new Error('Invalid accounting record');
+  }
+  const codex = codexAliases(records, problems);
+  for (const rec of Object.values(records)) {
+    if (codex.aliases.has(rec.id)) {
+      removedIds.push(rec.id);
+      continue;
+    }
+    const codexAlias = codex.verified.get(rec.id);
+    if (codexAlias && rec.evidence) {
+      const prev = rec.evidence.codexAlias;
+      if (!prev || prev.total !== codexAlias.total || prev.timestamp !== codexAlias.timestamp) {
+        updatedIds.push(rec.id);
+      }
+      kept[rec.id] = { ...rec, evidence: { ...rec.evidence, codexAlias } };
+    } else {
+      kept[rec.id] = rec;
+    }
+  }
+  return { kept, removedIds, updatedIds, problems };
 }
 
 /** A new parser's verified call evidence suppresses old IDs reintroduced by archive/import. */
@@ -251,7 +316,9 @@ export function canonicalRecords(records: Record<string, UsageRecord>, codexProb
     for (const seq of call.sequences) {
       const id = 'dsh:' + rec.session + ':' + seq;
       const prior = aliases.get(id);
-      if (prior && prior !== rec.id) throw new Error('Conflicting DSH call identity evidence');
+      if (prior && prior !== rec.id) {
+        throw new Error(`Conflicting DSH call identity evidence: ${prior}, ${rec.id}`);
+      }
       aliases.set(id, rec.id);
     }
   }
@@ -266,7 +333,7 @@ export function canonicalRecords(records: Record<string, UsageRecord>, codexProb
 }
 
 /** Check before addition; rounding an overflowing sum must never become a persisted accounting fact. */
-function addAccounting(target: TokenBucket, value: TokenBucket): void {
+export function addAccounting(target: TokenBucket, value: TokenBucket): void {
   for (const key of COUNTERS) {
     if (value[key] > Number.MAX_SAFE_INTEGER - target[key]) throw new Error('Accounting total exceeds safe integer range');
   }
@@ -345,7 +412,9 @@ export function usageRecordProblem(value: unknown, id: string): string | undefin
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'not an object';
   const r = value as UsageRecord;
   if (r.id !== id || !id || !safeKey(id)) return 'unusable id';
+  if (/[\uD800-\uDFFF]/.test(id)) return 'id contains surrogate or code point above U+FFFF';
   if (!SOURCES.includes(r.source)) return 'unknown source';
+  if (!id.startsWith(`${r.source}:`)) return 'id must start with source prefix';
   if (typeof r.day !== 'string' || !isDay(r.day)) return 'invalid day';
   if (typeof r.model !== 'string' || !r.model || !safeKey(r.model)) return 'invalid model';
   if (r.requests !== undefined && (!Number.isSafeInteger(r.requests) || r.requests < 1)) return 'invalid request count';

@@ -100,6 +100,9 @@ export class FakeVscode {
   inputAnswers: (string | undefined)[] = [];
   quickPickAnswers: ((labels: any[]) => unknown)[] = [];
   saveTo?: string;
+  openTo?: string | string[];
+  saveDialogOptions?: unknown;
+  openDialogOptions?: unknown;
   colorThemeKind = 1;
 
   constructor(packageJson: string) {
@@ -118,6 +121,9 @@ export class FakeVscode {
     this.commands.clear();
     for (const list of [this.channels, this.items, this.panels, this.warnings, this.infos, this.inputs, this.quickPicks, this.external, this.documents, this.updates, this.changeListeners, this.themeListeners, this.warningAnswers, this.inputAnswers, this.quickPickAnswers] as unknown[][]) list.length = 0;
     this.saveTo = undefined;
+    this.openTo = undefined;
+    this.saveDialogOptions = undefined;
+    this.openDialogOptions = undefined;
     this.colorThemeKind = 1;
   }
 
@@ -174,7 +180,8 @@ export class FakeVscode {
           const pick = fake.answer(fake.quickPickAnswers);
           return pick ? pick(choices) : choices[0];
         },
-        showSaveDialog: async () => (fake.saveTo ? new FakeUri(fake.saveTo) : undefined),
+        showSaveDialog: async (options: unknown) => { fake.saveDialogOptions = options; return fake.saveTo ? new FakeUri(fake.saveTo) : undefined; },
+        showOpenDialog: async (options: unknown) => { fake.openDialogOptions = options; const picked = fake.openTo === undefined ? [] : Array.isArray(fake.openTo) ? fake.openTo : [fake.openTo]; return picked.map(file => new FakeUri(file)); },
         showTextDocument: async (uri: FakeUri) => { fake.documents.push(uri.fsPath); },
         onDidChangeActiveColorTheme: (listener: Handler) => { fake.themeListeners.push(listener); return { dispose: () => { fake.themeListeners.splice(fake.themeListeners.indexOf(listener), 1); } }; },
         get activeColorTheme() { return { kind: fake.colorThemeKind }; },

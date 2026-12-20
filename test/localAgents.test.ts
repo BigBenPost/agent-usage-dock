@@ -134,15 +134,27 @@ test('CLI accepts the new source and home flags and leaves other sources out of 
     ...args,
   ], { env: { ...process.env, AGY_TOKEN_TRACKER_HOME: shared }, encoding: 'utf8' });
   assert.equal(flush('claude', '--claude-home', claude).status, 0);
-  let store = await UsageStore.load(path.join(shared, 'usage-v3.json'));
-  assert.deepEqual(Object.keys(store.data.records), ['claude:msg_one']);
-  assert.equal(store.data.sourceHealth?.claude?.status, 'ok');
-  assert.equal(store.data.sourceHealth?.codex, undefined);
+  const { loadNodeSqlite, loadStoreData } = await import('../src/db');
+  const { DatabaseSync } = loadNodeSqlite();
+  let db = new DatabaseSync(path.join(shared, 'usage.db'), { readOnly: true });
+  try {
+    const loaded = loadStoreData(db).data;
+    assert.deepEqual(Object.keys(loaded.records), ['claude:msg_one']);
+    assert.equal(loaded.sourceHealth?.claude?.status, 'ok');
+    assert.equal(loaded.sourceHealth?.codex, undefined);
+  } finally {
+    db.close();
+  }
   const bad = flush('codex', '--codex-home', path.join(root, 'missing-codex'));
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /Codex data directory unavailable/);
   assert.equal(flush('codex', '--codex-home', codex).status, 0);
-  store = await UsageStore.load(path.join(shared, 'usage-v3.json'));
-  assert.deepEqual(Object.keys(store.data.records).sort(), ['claude:msg_one', 'codex:resp_one']);
-  assert.equal(store.data.sourceHealth?.codex?.status, 'ok');
+  db = new DatabaseSync(path.join(shared, 'usage.db'), { readOnly: true });
+  try {
+    const loaded = loadStoreData(db).data;
+    assert.deepEqual(Object.keys(loaded.records).sort(), ['claude:msg_one', 'codex:resp_one']);
+    assert.equal(loaded.sourceHealth?.codex?.status, 'ok');
+  } finally {
+    db.close();
+  }
 });

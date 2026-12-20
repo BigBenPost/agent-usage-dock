@@ -2,7 +2,7 @@
 
 This standalone TypeScript repository owns the editor extension, CLI, collectors, durable usage ledger and shared dashboard/offline renderer. Start with [README](README.md), package.json and .github/workflows/ci.yml. No sibling checkout is required.
 
-Use Node 22 for development and VSIX packaging; preserve the Node 18 runtime fallback. DSH collection requires native zstd in the actual runtime (Node 22.15+ or 23.8+). Antigravity SQLite uses node:sqlite when available or the sqlite3 CLI/AGY_SQLITE3 fallback. Missing capabilities must remain explicit health states.
+Use Node 22.22.3+ or 24.15+ (VS Code 1.123+) for development and VSIX packaging; Node 18–20 are no longer supported runtimes (the CLI fails closed with an actionable message on older Node). DSH collection uses native zstd. Antigravity and OpenCode SQLite use the built-in `node:sqlite` through a worker. Missing capabilities must remain explicit health states.
 
 Keep collection, reconciliation and storage in the worker boundary. Both editor and offline hosts share panelRender; preserve escaping, CSP, DOM IDs, keyboard interaction and offline operation. Maintain legacy command/configuration IDs and CLI/import compatibility. Durable history, lock behavior, deduplication and accounting totals are contracts.
 

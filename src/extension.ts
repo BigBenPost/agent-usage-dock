@@ -9,6 +9,7 @@ import { SessionProvider, UsagePanel } from './panel';
 import { buildOfflineSnapshot, ExportCancelledError, renderOfflineHtml } from './offlineExport';
 import { renderSessionDetail, renderSessionError, renderSessionMissing } from './panelHtml';
 import { dataPaths, dshHome, sharedCliFile, sharedDir, sharedStoreFile } from './paths';
+import { publishPrivateFile } from './privateFiles';
 import { Pricing, type Rate } from './pricing';
 import { rateChoices, rateOverride } from './rateEdit';
 import { UsageStatusBar } from './statusBar';
@@ -30,6 +31,7 @@ const collectionConfigKey = (c: Config): string => JSON.stringify([
   c.dshEnabled, c.dshHome,
   c.claudeEnabled, c.claudeHome,
   c.codexEnabled, c.codexHome,
+  c.opencodeEnabled, c.opencodeHome,
   c.cursorSyncEnabled, c.cursorSyncIntervalHours, c.cursorMonitorHome,
 ]);
 
@@ -40,7 +42,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   let cfg: Config = readConfig();
   let pricing = new Pricing(cfg.rates, cfg.correctionFactor);
-  const runtime = new UsageRuntime();
+  const RECORDS_HINT_KEY = 'agyTokenTracker.recordsHint';
+  const runtime = new UsageRuntime({
+    recordsHint: Number(context.globalState?.get?.(RECORDS_HINT_KEY) ?? 0) || 0,
+    onRecordsHint: (count) => { void context.globalState?.update?.(RECORDS_HINT_KEY, count); },
+  });
   context.subscriptions.push(runtime);
   let store: { data: UsageSnapshot } | undefined;
   let summary: Summary | undefined;
@@ -48,19 +54,39 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   let inFlight: Promise<void> | undefined;
   let rerun = false;
   let rerunForceCursor = false;
+  let rerunManual = false;
   let timer: NodeJS.Timeout | undefined;
+  let midnightTimer: NodeJS.Timeout | undefined;
   let armedSeconds: number | undefined;
   let loading: Promise<void> | undefined;
   let warning: Promise<void> | undefined;
   let loadFailure: string | undefined;
   let reportedFailure = '';
   let lastProblems = '';
+  let lastDamageNoticeShown = '';
   const cancellation = new AbortController();
   context.subscriptions.push({ dispose: () => cancellation.abort() });
 
   const stamp = () => new Date().toISOString();
+  /** Logs every notice, but shows the same warning toast only once (the worker drains its copy after one reply). */
+  const showDamageNotice = (notice: string | undefined): void => {
+    if (!notice) return;
+    log.appendLine(`${stamp()} ${notice}`);
+    if (notice === lastDamageNoticeShown) return;
+    lastDamageNoticeShown = notice;
+    void vscode.window.showWarningMessage(`agent-usage-dock: ${notice}`);
+  };
   const activeKeys = (): Set<string> => activeSessionKeys(store?.data.files ?? {}, Date.now());
-  const input = (data: UsageSnapshot) => ({ ...data, active: activeKeys(), storage: { ledger: sharedStoreFile(), archive: archiveDir(sharedStoreFile()) } });
+  const input = (data: UsageSnapshot) => ({
+    ...data,
+    active: activeKeys(),
+    storage: {
+      ledger: sharedStoreFile(),
+      archive: archiveDir(sharedStoreFile()),
+      ...(data.deviceId ? { deviceId: data.deviceId } : {}),
+      ...(data.importedDevices ? { importedDevices: data.importedDevices } : {}),
+    },
+  });
 
   const dashboard = (): Summary | undefined => (store && summary && viewMonth ? summarize(input(store.data), pricing, Date.now(), viewMonth) : summary);
 
@@ -73,13 +99,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (UsagePanel.isOpen && shown) UsagePanel.update(shown, cfg);
   };
 
-  const loadStore = (): Promise<void> => (loading ??= (async () => {
+  const loadStore = (manual = false): Promise<void> => (loading ??= (async () => {
     try {
-      const opened = await runtime.load();
+      const opened = await runtime.load({ manual });
+      if (opened.unchanged) throw new Error('Initial load did not return store snapshot');
       for (const aside of opened.recovered ?? []) {
         log.appendLine('Corrupt store preserved at ' + aside);
         void vscode.window.showWarningMessage('agent-usage-dock: damaged working store preserved; recovering from the archive.');
       }
+      showDamageNotice(opened.damageNotice);
       store = { data: opened.data };
       loadFailure = undefined;
       if (reportedFailure) log.appendLine(`${stamp()} stored usage loaded after an earlier failure`);
@@ -100,8 +128,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   })().finally(() => { loading = undefined; }));
 
-  const ensureStore = async (): Promise<{ data: UsageSnapshot } | undefined> => {
-    if (!store) await loadStore();
+  const ensureStore = async (manual = false): Promise<{ data: UsageSnapshot } | undefined> => {
+    if (!store) await loadStore(manual);
     return store;
   };
 
@@ -114,7 +142,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const choice = await vscode.window.showWarningMessage(message, RETRY, OPEN_DATA_FOLDER, SHOW_LOG);
       warning = undefined;
       if (choice === RETRY) {
-        if (await ensureStore()) void poll();
+        if (await ensureStore(true)) void poll();
         else await unavailable();
       } else if (choice === OPEN_DATA_FOLDER) {
         await vscode.env.openExternal(vscode.Uri.file(sharedDir()));
@@ -125,13 +153,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return (warning = shown);
   };
 
-  const runPoll = async (rebuild = false, forceCursorSync = false): Promise<void> => {
-    const current = await ensureStore();
+  const runPoll = async (rebuild = false, forceCursorSync = false, manual = false): Promise<void> => {
+    const current = await ensureStore(manual);
     if (!current) return;
     const started = Date.now();
     try {
-      const reply = await runtime.refresh(cfg, rebuild, forceCursorSync);
-      current.data = reply.data;
+      const reply = await runtime.refresh(cfg, rebuild, forceCursorSync, { manual });
+      for (const aside of reply.recovered ?? []) {
+        log.appendLine('Corrupt store preserved at ' + aside);
+        void vscode.window.showWarningMessage('agent-usage-dock: damaged working store preserved; recovering from the archive.');
+      }
+      showDamageNotice(reply.damageNotice);
+      if (reply.unchanged) {
+        current.data = {
+          ...current.data,
+          ...(reply.health !== undefined ? { health: reply.health } : {}),
+          ...(reply.sourceHealth !== undefined ? { sourceHealth: reply.sourceHealth } : {}),
+          ...(reply.cursorSync !== undefined ? { cursorSync: reply.cursorSync } : {}),
+        };
+      } else {
+        current.data = reply.data;
+      }
       const { changed, files, problems, backup } = reply.result!;
       if (reply.pruneError) log.appendLine(`${stamp()} could not forget logs that are gone: ${reply.pruneError}`);
       if (backup) log.appendLine(`${stamp()} rebuild: history saved to ${backup}`);
@@ -214,7 +256,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const dsh = rec.source === 'dsh' ? await dshSession(current, rec.id) : undefined;
         const file = rec.source === 'dsh' ? dsh?.file : await sessionLog(rec);
         const info = dsh ? { ...dsh, file: path.dirname(dsh.file), folder: true }
-          : file ? await readSessionInfo(rec.source, file).catch(() => undefined) : undefined;
+          : file ? await readSessionInfo(rec.source, file, rec.id).catch(() => undefined) : undefined;
         return renderSessionDetail(buildSessionDetail(key, rec, pricing, viewMonth ?? summary?.month ?? '', info, activeKeys().has(key)), cfg.timeZone);
       } catch (err) {
         log.appendLine(`${stamp()} session details failed: ${err instanceof Error ? err.stack : String(err)}`);
@@ -230,7 +272,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           void vscode.window.showInformationMessage('agent-usage-dock: log file not found.');
           return;
         }
-        if (rec?.source === 'dsh') { await vscode.env.openExternal(vscode.Uri.file(path.dirname(file))); return; }
+        if (rec?.source === 'dsh' || rec?.source === 'opencode') { await vscode.env.openExternal(vscode.Uri.file(path.dirname(file))); return; }
         await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: true, viewColumn: vscode.ViewColumn.Beside });
       } catch (err) {
         void vscode.window.showWarningMessage(`agent-usage-dock: could not open log (${err instanceof Error ? err.message : String(err)}).`);
@@ -247,28 +289,41 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     enableCursorSync: () => enableCursorSync(),
   };
 
-  /** One poll at a time. A settings change that arrives mid-poll sets `rerun`, so the changed settings are read once more afterwards. */
-  const start = (rebuild = false, forceCursorSync = false): Promise<void> => (inFlight = (async () => {
-    try {
-      await runPoll(rebuild, forceCursorSync);
-      while (rerun) {
-        const forceCursor = rerunForceCursor;
-        rerun = false;
-        rerunForceCursor = false;
-        await runPoll(false, forceCursor);
+  /** One serialized store-mutating operation at a time. Concurrent refreshes or settings changes latch `rerun` and drain before releasing `inFlight`. */
+  const serialize = (work: () => Promise<void>, initialManual = false): Promise<void> => {
+    const task = (async () => {
+      try {
+        await work();
+        while (rerun) {
+          const forceCursor = rerunForceCursor;
+          rerun = false;
+          rerunForceCursor = false;
+          const rerunAsManual = initialManual || rerunManual;
+          rerunManual = false;
+          await runPoll(false, forceCursor, rerunAsManual);
+        }
+      } finally {
+        inFlight = undefined;
       }
-    } finally {
-      inFlight = undefined;
-    }
-  })());
+    })();
+    inFlight = task;
+    return task;
+  };
+  const start = (rebuild = false, forceCursorSync = false, manual = false): Promise<void> =>
+    serialize(() => runPoll(rebuild, forceCursorSync, manual), manual);
   const poll = (): Promise<void> => inFlight ?? start();
+  const refreshNow = (): Promise<void> => {
+    if (inFlight) { rerun = true; rerunManual = true; return inFlight.then(() => undefined); }
+    return start(false, false, true);
+  };
   const syncCursorNow = (): Promise<void> => {
     if (inFlight) {
       rerun = true;
       rerunForceCursor = true;
+      rerunManual = true;
       return inFlight;
     }
-    return start(false, true);
+    return start(false, true, true);
   };
   const enableCursorSync = async (): Promise<void> => {
     const wasEnabled = cfg.cursorSyncEnabled === true;
@@ -281,6 +336,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (timer) clearInterval(timer);
     armedSeconds = cfg.pollIntervalSeconds;
     timer = setInterval(() => void poll(), armedSeconds * 1000);
+  };
+
+  // Re-render just after UTC midnight so "today" and month rollovers never go stale (R6).
+  const scheduleMidnight = (): void => {
+    if (midnightTimer) clearTimeout(midnightTimer);
+    const delay = 86_400_000 - (Date.now() % 86_400_000) + 1000;
+    midnightTimer = setTimeout(() => {
+      render();
+      scheduleMidnight();
+    }, delay);
+    midnightTimer.unref?.();
   };
 
   const setBudget = async (): Promise<void> => {
@@ -314,7 +380,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       defaultUri: vscode.Uri.file(path.join(os.homedir(), 'agent-usage-dock.csv')),
       filters: { CSV: ['csv'] },
     });
-    if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from(toCsv(current.data.days, pricing), 'utf8'));
+    if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from('\uFEFF' + toCsv(current.data.days, pricing), 'utf8'));
   };
 
   const exportOfflineHtml = async () => {
@@ -340,7 +406,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           if (cancellation.signal.aborted) abortAll();
           try {
             progress.report({ message: 'Refreshing local usage…' });
-            await poll();
+            await refreshNow();
             if (token.isCancellationRequested || controller.signal.aborted) throw new ExportCancelledError();
 
             const themeKind = vscode.window.activeColorTheme?.kind;
@@ -370,14 +436,100 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
         },
       );
-      await vscode.workspace.fs.writeFile(uri, Buffer.from(html, 'utf8'));
-      void vscode.window.showInformationMessage('agent-usage-dock: Offline HTML exported. It contains session metadata and first prompt summaries — keep it in a private location.');
+      if (uri.scheme === 'file') {
+        await publishPrivateFile(uri.fsPath, html);
+        void vscode.window.showInformationMessage('agent-usage-dock: Offline HTML exported (mode 0600). It contains session metadata and first prompt summaries — keep it in a private location.');
+      } else {
+        await vscode.workspace.fs.writeFile(uri, Buffer.from(html, 'utf8'));
+        void vscode.window.showWarningMessage('agent-usage-dock: Offline HTML exported to a non-local location where owner-only permissions (0600) cannot be enforced. It contains session metadata and first prompt summaries — store it privately.');
+      }
     } catch (err) {
       if (err instanceof ExportCancelledError) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.appendLine(`${stamp()} offline HTML export failed: ${err instanceof Error ? err.stack : msg}`);
       void vscode.window.showErrorMessage(`agent-usage-dock: could not export offline HTML (${msg}).`);
     }
+  };
+
+  const exportBackup = async () => {
+    await refreshNow();
+    const current = store;
+    if (!current) return;
+    const d = new Date();
+    const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const deviceId = current.data.deviceId ?? 'device';
+    const uri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(path.join(os.homedir(), `agent-usage-dock-${deviceId}-${today}.db.gz`)),
+      filters: { 'Portable backup (*.db.gz)': ['gz'] },
+      saveLabel: 'Export Backup',
+    });
+    if (!uri) return;
+    if (uri.scheme !== 'file') {
+      void vscode.window.showWarningMessage('agent-usage-dock: Export Backup needs a local file (file: URI).');
+      return;
+    }
+    try {
+      const reply = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'agent-usage-dock: Exporting Backup' },
+        async (progress) => {
+          progress.report({ message: 'Writing a validated snapshot…' });
+          return runtime.exportBackup(uri.fsPath);
+        },
+      );
+      const done = reply.exportBackup;
+      const id = done?.deviceId ?? deviceId;
+      log.appendLine(`${stamp()} export backup: ${uri.fsPath} (device ${id}, ${done?.recordCount ?? 0} records)`);
+      void vscode.window.showInformationMessage(`agent-usage-dock: Exported ${done?.recordCount ?? 0} records to ${uri.fsPath} from device ${id}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.appendLine(`${stamp()} export backup failed: ${err instanceof Error ? err.stack : msg}`);
+      void vscode.window.showErrorMessage(`agent-usage-dock: could not export backup (${msg}).`);
+    }
+  };
+
+  const importBackup = async () => {
+    const picked = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      openLabel: 'Import Backup',
+      filters: { 'Backup or ledger (.db.gz, .db, .json)': ['gz', 'db', 'json'] },
+    });
+    const uri = picked?.[0];
+    if (!uri) return;
+    if (uri.scheme !== 'file') {
+      void vscode.window.showWarningMessage('agent-usage-dock: Import Backup needs a local file (file: URI).');
+      return;
+    }
+    const runImport = async (): Promise<void> => {
+      try {
+        const reply = await vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title: 'agent-usage-dock: Importing Backup' },
+          async (progress) => {
+            progress.report({ message: 'Merging records from the backup…' });
+            return runtime.importBackup(uri.fsPath);
+          },
+        );
+        if ('data' in reply) {
+          if (store) store.data = reply.data; else store = { data: reply.data };
+          render();
+        }
+        const imported = reply.importBackup;
+        if (!imported) return;
+        const from = imported.sourceDeviceId ?? 'unknown device';
+        if (imported.added > 0) {
+          void vscode.window.showInformationMessage(`agent-usage-dock: Imported ${imported.added} new records from ${from} (${imported.afterRecords} total).`);
+        } else if (imported.sameDevice) {
+          void vscode.window.showInformationMessage(`agent-usage-dock: Already up to date — this backup is from this device (${from}).`);
+        } else {
+          void vscode.window.showInformationMessage(`agent-usage-dock: Already up to date — 0 new records from ${from} (${imported.afterRecords} total).`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.appendLine(`${stamp()} import backup failed: ${err instanceof Error ? err.stack : msg}`);
+        void vscode.window.showErrorMessage(`agent-usage-dock: could not import backup (${msg}).`);
+      }
+    };
+    while (inFlight) await inFlight;
+    await serialize(runImport);
   };
 
   const rebuildHistory = async () => {
@@ -395,8 +547,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const command = (id: string, run: () => unknown) =>
     context.subscriptions.push(vscode.commands.registerCommand(id, () => (store ? run() : unavailable())));
 
-  context.subscriptions.push({ dispose: () => timer && clearInterval(timer) });
-  command('agyTokenTracker.refresh', () => poll());
+  context.subscriptions.push({ dispose: () => { if (timer) clearInterval(timer); if (midnightTimer) clearTimeout(midnightTimer); } });
+  command('agyTokenTracker.refresh', () => refreshNow());
   command('agyTokenTracker.openPanel', openPanel);
   command('agyTokenTracker.setBudget', setBudget);
   command('agyTokenTracker.configureRates', configureRates);
@@ -404,8 +556,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   command('agyTokenTracker.exportOfflineHtml', exportOfflineHtml);
   command('agyTokenTracker.rebuildHistory', rebuildHistory);
   command('agyTokenTracker.syncCursor', syncCursorNow);
+  command('agyTokenTracker.exportBackup', exportBackup);
+  command('agyTokenTracker.importBackup', importBackup);
   // Backward-compatible aliases
-  command('agyTokenMonitor.refresh', () => poll());
+  command('agyTokenMonitor.refresh', () => refreshNow());
   command('agyTokenMonitor.openPanel', openPanel);
   command('agyTokenMonitor.setBudget', setBudget);
   command('agyTokenMonitor.exportCsv', exportCsv);
@@ -420,6 +574,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       pricing = new Pricing(cfg.rates, cfg.correctionFactor);
       if (cfg.pollIntervalSeconds !== armedSeconds) schedule();
       render();
+      runtime.resetBackoff();
       const justEnabledCursor = !prev.cursorSyncEnabled && cfg.cursorSyncEnabled === true;
       if (justEnabledCursor) {
         if (inFlight) { rerun = true; rerunForceCursor = true; }
@@ -432,6 +587,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   schedule();
+  scheduleMidnight();
   void poll();
 }
 

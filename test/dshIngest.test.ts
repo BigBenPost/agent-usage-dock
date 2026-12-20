@@ -86,7 +86,9 @@ test('a null or non-object line is a damaged log, not a crash of the parser', ()
   const parser = new DshParser(1);
   parser.line(JSON.stringify(header));
   parser.line('null');
-  assert.throws(() => parser.finish(), (error: unknown) => error instanceof DshContentError && /boundary/.test(error.message));
+  const result = parser.finish();
+  assert.ok(result.problems.some(p => /Invalid event envelope/.test(p)));
+  assert.ok(result.problems.some(p => /Incomplete DSH/.test(p)));
 });
 
 test('content problems are stored with the fingerprint; an unchanged file is not decoded again and its problems are reported from the state', async () => {
@@ -200,13 +202,9 @@ async function sessionFile(rows: object[], newline = '\n') {
   return f;
 }
 
-test('the worker keeps U+2028, U+2029, U+0085 and CRLF inside a DSH session (needs native zstd, otherwise the capability problem is reported)', async () => {
+test('the worker keeps U+2028, U+2029, U+0085 and CRLF inside a DSH session', async () => {
   const text = 'a b c\u0085d';
   const f = await sessionFile([request(0), title(1, text), message(2)], '\r\n');
-  if (!compress) {
-    await assert.rejects(readDsh(f.file, 1), /native zstd/);
-    return;
-  }
   const result = await readDsh(f.file, 1);
   assert.deepEqual(result.problems, []);
   assert.equal(result.records.length, 1);
@@ -214,7 +212,7 @@ test('the worker keeps U+2028, U+2029, U+0085 and CRLF inside a DSH session (nee
   assert.equal(result.records[0].title, text);
 });
 
-test('an unchanged DSH file with a content problem spawns no worker after the first scan (needs native zstd; otherwise the capability failure stays uncached)', async () => {
+test('an unchanged DSH file with a content problem spawns no worker after the first scan', async () => {
   const workerThreads = require('node:worker_threads') as { Worker: typeof import('node:worker_threads').Worker };
   const RealWorker = workerThreads.Worker;
   let spawned = 0;
@@ -224,13 +222,6 @@ test('an unchanged DSH file with a content problem spawns no worker after the fi
     const f = await sessionFile([request(0), message(1), bad]);
     const states: Record<string, FileState> = {};
     const first = await scanDsh(f.home, states);
-    if (!compress) {
-      assert.match(first.problems[0], /native zstd/);
-      assert.deepEqual(states, {});
-      await scanDsh(f.home, states);
-      assert.equal(spawned, 2);
-      return;
-    }
     assert.equal(spawned, 1);
     assert.equal(first.records.length, 1);
     assert.deepEqual(first.problems, [`${f.file}: Invalid usage counters or call position`]);

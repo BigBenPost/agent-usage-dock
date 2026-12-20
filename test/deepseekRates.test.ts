@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Pricing } from '../src/pricing';
 import { accountingKey, deepSeekModelSku, deepSeekSku, tierOf } from '../src/projection';
-import { summarize } from '../src/summary';
+import { modelLabel, summarize } from '../src/summary';
 import { emptyBucket, type Source, type TokenBucket } from '../src/types';
 
 const NOW = Date.parse('2026-11-24T12:00:00Z');
@@ -10,7 +10,7 @@ const peak = Date.parse('2026-11-23T02:00:00Z');
 const offPeak = Date.parse('2026-11-21T02:00:00Z');
 const million = (key: 'input' | 'cacheRead' | 'output') => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, [key]: 1e6 });
 
-const FLASH = ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash-vision-exp', 'deepseek-chat', 'deepseek-reasoner'];
+const FLASH = ['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4.1-flash', 'deepseek-v4.1-flash-free', 'deepseek-v4-flash-vision-exp', 'deepseek-chat', 'deepseek-reasoner'];
 const PRO = ['deepseek-pro', 'deepseek-v4-pro'];
 
 test('every DeepSeek model name belongs to one price list, and other names to none', () => {
@@ -44,7 +44,7 @@ test('the default DSH route is priced, at peak and at half price off peak', () =
 
 test('a DeepSeek model has the same price whichever tool reports it, at the peak rate with no tier', () => {
   const pricing = new Pricing();
-  for (const source of ['claude', 'codex', 'antigravity'] as const) {
+  for (const source of ['claude', 'codex', 'antigravity', 'opencode'] as const) {
     for (const model of FLASH) {
       const quote = pricing.quote({ source, model, tokens: million('input') });
       assert.equal(quote.cost, .30, `${source}/${model}`);
@@ -80,4 +80,15 @@ test('a DSH month on the default route counts in the total and is not listed as 
   const summary = summarize({ days: { '2026-11-23': { dsh: { [key]: tokens } } }, firstDay: '2026-11-01' }, new Pricing(), NOW);
   assert.equal(summary.unpriced.length, 0);
   assert.ok(Math.abs(summary.total - 1.5) < 1e-9, `total ${summary.total}`);
+});
+
+test('multi-prefix gateway DeepSeek model ids and prefixed aliases resolve to DeepSeek rates', () => {
+  const pricing = new Pricing();
+  const multiFree = pricing.quote({ source: 'opencode', model: 'openrouter/deepseek/deepseek-v4.1-flash-free', tokens: million('input') });
+  assert.equal(multiFree.unpriced, false);
+  assert.equal(multiFree.cost, .30);
+  const multiPro = pricing.quote({ source: 'opencode', model: 'openrouter/deepseek/deepseek-v4-pro', tokens: million('output') });
+  assert.equal(multiPro.unpriced, false);
+  assert.equal(multiPro.cost, 3.96);
+  assert.equal(modelLabel('openrouter/deepseek/deepseek-flash'), 'deepseek-v4.1-flash');
 });

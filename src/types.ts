@@ -2,12 +2,12 @@
 /** A conversation whose log was written to within this window is active: 10 minutes. */
 export const ACTIVE_WINDOW_MS = 10 * 60_000;
 
-export const SCANNED_SOURCES = ['antigravity', 'dsh', 'claude', 'codex'] as const;
+export const SCANNED_SOURCES = ['antigravity', 'dsh', 'claude', 'codex', 'opencode'] as const;
 export type ScannedSource = typeof SCANNED_SOURCES[number];
 /** Every tool the ledger holds. Cursor keeps no usage on this machine, so its records come from a ledger that is brought in, not from a scan. */
 export const SOURCES = [...SCANNED_SOURCES, 'cursor'] as const;
 export type Source = typeof SOURCES[number];
-export const SOURCE_LABELS: Record<Source, string> = { antigravity: 'Antigravity', dsh: 'DSH', claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+export const SOURCE_LABELS: Record<Source, string> = { antigravity: 'Antigravity', dsh: 'DSH', claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', cursor: 'Cursor' };
 export const isScanned = (source: Source): source is ScannedSource => (SCANNED_SOURCES as readonly string[]).includes(source);
 
 export interface Tokens {

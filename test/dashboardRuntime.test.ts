@@ -10,7 +10,7 @@ import { aggregate } from '../src/reconcile';
 
 test('dashboard initializes, opens a session in its popup, traps Tab inside it, closes it, and takes a new render', () => {
   const cfg = normalizeConfig({});
-  const facts = aggregate({ one: { id: 'one', source: 'antigravity', day: '2026-11-14', model: 'gemini-1.5-flash', session: 's', title: 'Example', tokens: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 } } });
+  const facts = aggregate({ 'antigravity:one': { id: 'antigravity:one', source: 'antigravity', day: '2026-11-14', model: 'gemini-1.5-flash', session: 's', title: 'Example', tokens: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 } } });
   const summary = summarize(facts, new Pricing(), Date.parse('2026-11-14'));
   const html = renderPage(summary, cfg);
   const { window, document } = parseHTML(html);

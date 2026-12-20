@@ -14,7 +14,7 @@ import { hermeticEnvironment } from './hermetic.mjs';
 const project = fileURLToPath(new URL('../', import.meta.url));
 const guard = path.join(project, 'tools', 'net-guard.cjs');
 const bundle = path.resolve(process.argv[2] ?? path.join(project, 'dist', 'cli.js'));
-const SOURCE_LABELS = ['Antigravity', 'DSH', 'Claude Code', 'Codex'];
+const SOURCE_LABELS = ['Antigravity', 'DSH', 'Claude Code', 'Codex', 'OpenCode'];
 const problems = [];
 
 const { version } = JSON.parse(readFileSync(path.join(project, 'package.json'), 'utf8'));
@@ -41,7 +41,7 @@ try {
   if (run.error) problems.push(`the CLI did not run: ${run.error.message}`);
   else if (run.status !== 0) problems.push(`flush exited with ${run.status}\n${run.stdout}${run.stderr}`);
   for (const label of SOURCE_LABELS) if (!new RegExp(`^${label}: Not installed$`, 'm').test(run.stdout ?? '')) problems.push(`no "${label}: Not installed" line in the output:\n${run.stdout}`);
-  if (run.stdout && !run.stdout.includes(path.join(home, '.agy-token-tracker'))) problems.push(`the usage store is not under the sandbox home:\n${run.stdout}`);
+  if (run.stdout && !run.stdout.includes(path.join(home, '.agent-usage-dock'))) problems.push(`the usage store is not under the sandbox home:\n${run.stdout}`);
   if (!problems.length) console.log(`Bundle smoke test passed: ${path.relative(project, bundle) || bundle}, version ${version}.`);
 } finally {
   rmSync(sandbox, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });

@@ -65,8 +65,12 @@ test('the smoke test rejects a bundle that is stamped for another version, keeps
     stamp: { text: cli.replace(`// agent-usage-dock ${version}`, '// agent-usage-dock 0.0.1'), expect: /is not the version stamp for/ },
     constant: { text: `${cli}\n// __DOCK_BUNDLE_VERSION__\n`, expect: /unreplaced __DOCK_BUNDLE_VERSION__/ },
     status: {
-      text: `// agent-usage-dock ${version}\nconsole.log('Usage store /nowhere: 0 records');\nfor (const name of ['Antigravity', 'DSH', 'Claude Code']) console.log(name + ': Not installed');\nconsole.log('Codex: Ready');\n`,
+      text: `// agent-usage-dock ${version}\nconsole.log('Usage store /nowhere: 0 records');\nfor (const name of ['Antigravity', 'DSH', 'Claude Code', 'OpenCode']) console.log(name + ': Not installed');\nconsole.log('Codex: Ready');\n`,
       expect: /no "Codex: Not installed" line/,
+    },
+    opencode: {
+      text: `// agent-usage-dock ${version}\nconsole.log('Usage store /nowhere: 0 records');\nfor (const name of ['Antigravity', 'DSH', 'Claude Code', 'Codex']) console.log(name + ': Not installed');\nconsole.log('OpenCode: Ready');\n`,
+      expect: /no "OpenCode: Not installed" line/,
     },
     failure: { text: `// agent-usage-dock ${version}\nconsole.error('ERROR: boom');\nprocess.exit(1);\n`, expect: /flush exited with 1/ },
   };
@@ -89,7 +93,8 @@ test('the packaged usage worker loads the ledger without vscode and returns only
     const worker=new Worker(${JSON.stringify(path.join(built, 'usageWorker.js'))});
     const timer=setTimeout(()=>{console.error('worker timeout');process.exit(1)},10000);
     worker.once('error',error=>{console.error(error);process.exit(1)});
-    worker.once('message',message=>{
+    worker.on('message',message=>{
+      if(message.progress) return;
       if(message.error || !message.reply?.data || 'records' in message.reply.data) {console.error(message);process.exitCode=1;}
       clearTimeout(timer);worker.postMessage({type:'dispose'});
     });

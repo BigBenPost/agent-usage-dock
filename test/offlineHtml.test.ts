@@ -204,7 +204,7 @@ test('buildOfflineSnapshot and renderOfflineHtml preserve multi-month, legacy, r
         monitorLastFetchAt: NOW - 60_000,
         account: 'acct-snap',
       },
-      files: { [path.join(projDir, 'cross.jsonl')]: { size: 10, offset: 10, mtimeMs: NOW - 10_000, source: 'claude', session: 'cross' } },
+      files: { [path.join(projDir, 'cross.jsonl')]: { mtimeMs: NOW - 10_000, source: 'claude', session: 'cross' } },
     },
     cfg,
     { pluginVersion: '1.3.0', now: NOW, resolvedTheme: 'dark' },

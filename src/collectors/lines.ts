@@ -1,6 +1,7 @@
-import { createHash, Hash } from 'crypto';
+import { createHash } from 'crypto';
 import { Dirent, promises as fs } from 'fs';
 import * as path from 'path';
+import { isStoreAccessError } from '../db';
 import { isObject, safeKey } from '../validation';
 
 export interface SkippedLines {
@@ -29,17 +30,22 @@ export interface FileState {
   /** Optional metadata retained while scanning a file. */
   session?: string;
   project?: string;
-  source?: 'claude' | 'codex';
+  source?: 'claude' | 'codex' | 'opencode';
   codexTotal?: number;
   codexTurn?: string;
   codexForkFrom?: string;
   codexForkAt?: number;
 }
 
+/** Slim file cursor subset sent from the usage worker to the extension host (A28). */
+export type ProjectedFileState = Pick<FileState, 'session' | 'source' | 'mtimeMs'>;
+
 export type LineHandler = (line: string, state: FileState) => void;
 
 const CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
+const FINGERPRINT_WINDOW_BYTES = 4096;
+const CURRENT_PARSER_VERSION = 3;
 const MAX_REASON_CHARS = 160;
 export const MAX_SKIPPED_SAMPLES = 5;
 export const MAX_STATE_PROBLEMS = 10;
@@ -47,11 +53,13 @@ export const MAX_STATE_PROBLEMS = 10;
 export interface LineScanOptions {
   strict?: boolean;
   signal?: AbortSignal;
+  onChunkComplete?: () => Promise<void> | void;
 }
 
 export interface DirScanOptions extends LineScanOptions {
   /** Source name used in the message about skipped lines. */
   label?: string;
+  onFileComplete?: (file: string, state: FileState | undefined) => Promise<void> | void;
 }
 
 const MODEL_ID = /^[A-Za-z0-9][\w.:/@+-]{0,99}$/;
@@ -79,6 +87,8 @@ export function dayOfMs(t: number): string | undefined {
 
 export function timestampMs(ts: unknown): number | undefined {
   if (typeof ts !== 'string') return undefined;
+  // Require explicit UTC or numeric offset so offsetless strings never shift by machine timezone (C8).
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(ts.trim())) return undefined;
   const t = Date.parse(ts);
   return inRange(t) ? t : undefined;
 }
@@ -201,6 +211,36 @@ export function skippedProblem(label: string, file: string, skipped: SkippedLine
   return `${label}: ${count} unreadable ${unit}${count === 1 ? '' : 's'} skipped in ${file} (${where}); later usage is still collected.`;
 }
 
+/** Hashes a bounded head+tail window (up to 8 KiB) of `0..offset` for O(1) append-only verification. */
+async function fingerprintWindow(fh: fs.FileHandle, offset: number, signal?: AbortSignal): Promise<string> {
+  const hash = createHash('sha256');
+  if (offset <= 0) return hash.digest('hex');
+  if (offset <= FINGERPRINT_WINDOW_BYTES * 2) {
+    signal?.throwIfAborted();
+    const buf = Buffer.allocUnsafe(offset);
+    let pos = 0;
+    while (pos < offset) {
+      const { bytesRead } = await fh.read(buf, pos, offset - pos, pos);
+      if (!bytesRead) throw new Error('JSONL changed while checking its prefix');
+      pos += bytesRead;
+    }
+    hash.update(buf);
+    return hash.digest('hex');
+  }
+  const buf = Buffer.allocUnsafe(FINGERPRINT_WINDOW_BYTES);
+  for (const start of [0, offset - FINGERPRINT_WINDOW_BYTES]) {
+    signal?.throwIfAborted();
+    let filled = 0;
+    while (filled < FINGERPRINT_WINDOW_BYTES) {
+      const { bytesRead } = await fh.read(buf, filled, FINGERPRINT_WINDOW_BYTES - filled, start + filled);
+      if (!bytesRead) throw new Error('JSONL changed while checking its prefix');
+      filled += bytesRead;
+    }
+    hash.update(buf);
+  }
+  return hash.digest('hex');
+}
+
 /**
  * Feeds complete lines appended since `prev` to `onLine` and returns the new state.
  * A trailing line without a newline is left for the next call. A shrunken file is re-read from the start.
@@ -209,41 +249,42 @@ export function skippedProblem(label: string, file: string, skipped: SkippedLine
  */
 export async function readNewLines(file: string, prev: FileState | undefined, onLine: LineHandler, options: LineScanOptions = {}): Promise<FileState> {
   options.signal?.throwIfAborted();
-  const verified = prev?.parserVersion === 2 && prev?.prefixDigest && (!options.strict || prev.strictRead);
-  if (verified && prev) {
-    const stat = await fs.stat(file);
-    if (prev.size === stat.size && prev.mtimeMs === stat.mtimeMs && prev.ctimeMs === stat.ctimeMs && prev.identity === `${stat.dev}:${stat.ino}`) return prev;
+  const fastVerified = (prev?.parserVersion === 2 || prev?.parserVersion === CURRENT_PARSER_VERSION)
+    && Boolean(prev?.prefixDigest) && (!options.strict || prev.strictRead);
+  const windowVerified = prev?.parserVersion === CURRENT_PARSER_VERSION
+    && Boolean(prev?.prefixDigest) && (!options.strict || prev.strictRead);
+  const idKey = (s: { dev: bigint; ino: bigint }): string | undefined => (s.ino === 0n ? undefined : `${s.dev}:${s.ino}`);
+  if (fastVerified && prev) {
+    const [stat, statBig] = await Promise.all([fs.stat(file), fs.stat(file, { bigint: true })]);
+    const ident = idKey(statBig);
+    if (ident !== undefined && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs && prev.ctimeMs === stat.ctimeMs && prev.identity === ident) return prev;
   }
   const fh = await fs.open(file, 'r');
   try {
-    const stat = await fh.stat();
+    const [stat, statBig] = await Promise.all([fh.stat(), fh.stat({ bigint: true })]);
     if (!stat.isFile()) throw new Error('Expected a regular JSONL file');
-    const identity = `${stat.dev}:${stat.ino}`;
-    const havePrefix = verified && prev?.identity === identity;
+    const identity = idKey(statBig);
+    const havePrefix = windowVerified && identity !== undefined && prev?.identity === identity;
 
     const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
-    let digest = createHash('sha256');
-    let state: FileState = { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, identity, offset: 0 };
-    if (havePrefix && prev && stat.size > prev.size && prev.offset <= prev.size && !prev.terminalLine) {
-      let pos = 0;
-      while (pos < prev.offset) {
-        options.signal?.throwIfAborted();
-        const { bytesRead } = await fh.read(chunk, 0, Math.min(CHUNK_BYTES, prev.offset - pos), pos);
-        if (!bytesRead) throw new Error('JSONL changed while checking its prefix');
-        digest.update(chunk.subarray(0, bytesRead));
-        pos += bytesRead;
-      }
-      if (digest.copy().digest('hex') === prev.prefixDigest) {
+    let state: FileState = { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ...(identity ? { identity } : {}), offset: 0 };
+    if (havePrefix && prev && stat.size >= prev.size && prev.offset <= prev.size && !prev.terminalLine) {
+      const checked = await fingerprintWindow(fh, prev.offset, options.signal);
+      if (checked === prev.prefixDigest) {
+        // C5: touch/chmod/rsync -t with identical size and prefix digest keeps unchanged state without re-scanning.
+        if (stat.size === prev.size && prev.offset === prev.size) {
+          return prev;
+        }
         state = { ...prev, ...state, offset: prev.offset };
         const carried = prev.skipped && copySkipped(prev.skipped);
         if (carried) state.skipped = carried;
         else delete state.skipped;
-      } else digest = createHash('sha256');
+      }
     }
 
     let pending: Buffer[] = [];
     let pendingBytes = 0;
-    let discard: { before: Hash; bytes: number } | undefined;
+    let discardBytes: number | undefined;
     const skip = (reason: string): void => {
       const skipped = state.skipped ??= { count: 0, samples: [] };
       skipped.count++;
@@ -253,7 +294,6 @@ export async function readNewLines(file: string, prev: FileState | undefined, on
       const length = line.length + pendingBytes;
       if (length > MAX_LINE_BYTES) {
         if (options.strict) throw new Error('JSONL line exceeds 32 MiB');
-        for (const part of [...pending, line]) digest.update(part);
         skip('line exceeds 32 MiB');
       } else {
         const bytes = pendingBytes ? Buffer.concat([...pending, line], length) : line;
@@ -268,7 +308,6 @@ export async function readNewLines(file: string, prev: FileState | undefined, on
           if (options.strict) throw err;
           skip(reasonOf(err));
         }
-        digest.update(bytes);
       }
       state.offset += length;
       pending = [];
@@ -276,8 +315,8 @@ export async function readNewLines(file: string, prev: FileState | undefined, on
     };
     const endDiscard = (lastBytes: number): void => {
       skip('line exceeds 32 MiB');
-      state.offset += discard!.bytes + lastBytes;
-      discard = undefined;
+      state.offset += discardBytes! + lastBytes;
+      discardBytes = undefined;
     };
 
     let pos = state.offset;
@@ -290,8 +329,7 @@ export async function readNewLines(file: string, prev: FileState | undefined, on
       let start = 0;
       let nl: number;
       while ((nl = buf.indexOf(0x0a, start)) !== -1) {
-        if (discard) {
-          digest.update(buf.subarray(start, nl + 1));
+        if (discardBytes !== undefined) {
           endDiscard(nl + 1 - start);
         } else {
           dispatch(buf.subarray(start, nl + 1), true);
@@ -299,40 +337,66 @@ export async function readNewLines(file: string, prev: FileState | undefined, on
         start = nl + 1;
       }
       if (start < bytesRead) {
-        if (discard) {
-          digest.update(buf.subarray(start));
-          discard.bytes += bytesRead - start;
+        if (discardBytes !== undefined) {
+          discardBytes += bytesRead - start;
         } else {
           const rest = Buffer.from(buf.subarray(start));
           pendingBytes += rest.length;
           pending.push(rest);
           if (pendingBytes > MAX_LINE_BYTES) {
             if (options.strict) throw new Error('JSONL line exceeds 32 MiB');
-            // The line is hashed as it streams past and never buffered; if the file ends inside it, the hash rewinds.
-            discard = { before: digest.copy(), bytes: pendingBytes };
-            for (const part of pending) digest.update(part);
+            discardBytes = pendingBytes;
             pending = [];
             pendingBytes = 0;
           }
         }
       }
+      if (options.onChunkComplete) {
+        try {
+          await options.onChunkComplete();
+        } catch (err) {
+          throw markCallbackError(err);
+        }
+      }
     }
-    if (discard) digest = discard.before;
     if (options.strict && pendingBytes) {
       dispatch(Buffer.alloc(0), false);
       state.terminalLine = true;
     }
+    const prefixDigest = await fingerprintWindow(fh, state.offset, options.signal);
     const after = await fh.stat();
     if (options.strict && (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs)) {
       throw new Error('JSONL changed during flush; retry after the writer stops');
     }
-    state.parserVersion = 2;
+    state.parserVersion = CURRENT_PARSER_VERSION;
     state.strictRead = options.strict === true;
-    state.prefixDigest = digest.digest('hex');
+    state.prefixDigest = prefixDigest;
     return state;
   } finally {
     await fh.close();
   }
+}
+
+const callbackErrors = new WeakSet<object>();
+
+/** Marks an error thrown by a caller-supplied spill/progress callback so collector per-file catch blocks rethrow it. */
+export function markCallbackError(err: unknown): unknown {
+  if (err && (typeof err === 'object' || typeof err === 'function')) callbackErrors.add(err);
+  return err;
+}
+
+export function isCallbackError(err: unknown): boolean {
+  return Boolean(err && (typeof err === 'object' || typeof err === 'function') && callbackErrors.has(err));
+}
+
+/**
+ * Store/DB/cancellation/callback failures raised by spill hooks must abort the whole scan instead of being
+ * recorded as "cannot read <file>" and retried on the next poll.
+ */
+function isAbortOrStoreError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (isStoreAccessError(err) || isCallbackError(err)) return true;
+  return (err as { name?: unknown } | undefined)?.name === 'AbortError';
 }
 
 /**
@@ -364,12 +428,13 @@ export async function scanDir(root: string, files: Record<string, FileState>, on
         changed++;
       }
     } catch (err) {
-      if (options.signal?.aborted) throw err;
+      if (isAbortOrStoreError(err, options.signal)) throw err;
       // Deleted, or not readable right now; the state is kept and the next poll retries.
       if (!isGone(err)) problems.push(`cannot read ${file}: ${describe(err)}`);
     }
     const skipped = skippedProblem(options.label ?? 'JSONL', file, files[file]?.skipped);
     if (skipped) problems.push(skipped);
+    if (options.onFileComplete) await options.onFileComplete(file, files[file]);
   }
   return changed;
 }

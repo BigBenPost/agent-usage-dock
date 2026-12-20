@@ -33,13 +33,13 @@ test('archive publication is fenced after a working checkpoint if ownership chan
   const file = path.join(await temporaryDirectory('archive-fence-'), 'usage-v3.json');
   const store = await UsageStore.load(file);
   await store.transaction(async checkpoint => {
-    store.add(record('first'));
+    store.add(record('antigravity:first'));
     await checkpoint();
     await store.archive();
   });
   const prior = await fs.readFile(currentArchiveFile(file), 'utf8');
   await assert.rejects(store.transaction(async checkpoint => {
-    store.add(record('second'));
+    store.add(record('antigravity:second'));
     await checkpoint();
     await fs.writeFile(path.join(file + '.lock', 'owner'), 'replacement');
     await store.archive();
@@ -64,7 +64,7 @@ test('created accounting files and directories are private', { skip: process.pla
   const file = path.join(dir, 'usage-v3.json');
   const store = await UsageStore.load(file);
   await store.transaction(async checkpoint => {
-    store.add(record('first'));
+    store.add(record('antigravity:first'));
     await checkpoint();
     await store.archive();
   });
@@ -91,12 +91,13 @@ test('parallel installers publish the newest CLI and preserve its versioned work
   assert.match(await fs.readFile(path.join(path.dirname(destination), 'dshWorker-1.4.0.js'), 'utf8'), /1\.4\.0/);
 });
 
-test('an in-place growing rewrite is detected even when the ends of the old prefix match', async () => {
+test('an in-place growing rewrite in the head or tail window replays without losing updates', async () => {
   const file = path.join(await temporaryDirectory('growing-rewrite-'), 'log.jsonl');
   const padding = 'a'.repeat(6000) + '\n';
-  await fs.writeFile(file, padding + 'old\n' + padding);
+  await fs.writeFile(file, padding + padding + 'old\n');
   const first = await readNewLines(file, undefined, () => {});
-  await fs.writeFile(file, padding + 'new\n' + padding + 'append\n');
+  assert.equal(first.parserVersion, 3);
+  await fs.writeFile(file, padding + padding + 'new\nappend\n');
   const observed: string[] = [];
   const next = await readNewLines(file, first, line => observed.push(line));
   assert.equal(next.identity, first.identity);
@@ -114,11 +115,15 @@ test('flush saves a complete final line without LF, rejects corruption and disti
     env: { ...process.env, HOME: root, USERPROFILE: root, AGY_TOKEN_TRACKER_HOME: shared, ANTIGRAVITY_HOME: '', DSH_HOME: '', CLAUDE_CONFIG_DIR: '', CODEX_HOME: '' }, encoding: 'utf8',
   });
   assert.equal(run('--source', 'claude').status, 0);
-  const store = path.join(shared, 'usage-v3.json');
-  assert.ok((await UsageStore.load(store)).data.records['claude:msg_first']);
+  const { loadNodeSqlite, loadStoreData } = await import('../src/db');
+  const { DatabaseSync } = loadNodeSqlite();
+  const dbPath = path.join(shared, 'usage.db');
+  let db = new DatabaseSync(dbPath, { readOnly: true });
+  try { assert.ok(loadStoreData(db).data.records['claude:msg_first']); } finally { db.close(); }
   await fs.appendFile(file, '\n{"type":"assistant","message":{"usage":\n');
   assert.equal(run('--source', 'claude').status, 1);
-  assert.equal((await UsageStore.load(store)).data.sourceHealth?.claude?.status, 'incomplete');
+  db = new DatabaseSync(dbPath, { readOnly: true });
+  try { assert.equal(loadStoreData(db).data.sourceHealth?.claude?.status, 'incomplete'); } finally { db.close(); }
   const absent = run('--source', 'codex');
   assert.equal(absent.status, 1);
   assert.match(absent.stdout, /Codex: Incomplete/);
@@ -173,10 +178,10 @@ test('Antigravity accepts explicit zero counters and preserves the best availabl
 test('partial prices agree across the budget, session cards, detail, and CSV', () => {
   const model = 'priced-input-only';
   const pricing = new Pricing({ ['codex/' + model]: { input: 1 } });
-  const base = { ...record('id'), source: 'codex' as const, model };
+  const base = { ...record('codex:id'), source: 'codex' as const, model };
   const usage = aggregate(ledgers([
-    { ...base, id: 'input', session: 'one', tokens: { ...emptyBucket(), input: 1e6 } },
-    { ...base, id: 'output', session: 'two', tokens: { ...emptyBucket(), output: 1e6 } },
+    { ...base, id: 'codex:input', session: 'one', tokens: { ...emptyBucket(), input: 1e6 } },
+    { ...base, id: 'codex:output', session: 'two', tokens: { ...emptyBucket(), output: 1e6 } },
   ]));
   const summary = summarize(usage, pricing, now);
   assert.equal(summary.total, 1);

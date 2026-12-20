@@ -1,0 +1,22 @@
+{
+  "linux": [],
+  "darwin": [],
+  "win32": [
+    "a folder refused by permissions is a problem and keeps the states of its files",
+    "a link to nowhere counts as vanished and is not a problem",
+    "a symlink loop ends and is reported, and a folder reachable twice is listed once",
+    "Antigravity conversation folders may be symlinks; broken and looping links are handled",
+    "Antigravity relocation and restart preserve the original session behind an alias",
+    "created accounting files and directories are private",
+    "DSH discovery keeps its containment rules and does not follow symlinks",
+    "DSH follows contained links once, reports unsafe or broken links, keeps cursors and fails strict flush",
+    "findSessionLog finds logs under symlinked folders",
+    "flush exits 1 when a log cannot be read",
+    "links that cannot be followed are problems",
+    "one unreadable DSH folder is reported and the rest of the tree is still read",
+    "OpenCode discovery: real file wins over lexicographically earlier symlink and EACCES/ELOOP are reported",
+    "OpenCode: symlinked databases are de-duplicated by real path",
+    "symlinked conversation databases are read once under their real name, links to nowhere are ignored",
+    "symlinked project folders and symlinked files are read, with status ok"
+  ]
+}

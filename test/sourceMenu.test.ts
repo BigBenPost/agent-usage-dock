@@ -10,7 +10,7 @@ import { emptyBucket, SOURCES, type SessionRecord, type Source } from '../src/ty
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 const cfg = normalizeConfig({});
-const MODELS: Record<Source, string> = { antigravity: 'gemini-1.5-flash', dsh: 'mystery-dsh', claude: 'claude-opus-4-6', codex: 'gpt-5.5', cursor: 'composer-2.5' };
+const MODELS: Record<Source, string> = { antigravity: 'gemini-1.5-flash', dsh: 'mystery-dsh', claude: 'claude-opus-4-6', codex: 'gpt-5.5', opencode: 'deepseek-v4.1-flash', cursor: 'composer-2.5' };
 
 const session = (source: Source, id: string, last = NOW): SessionRecord => ({
   source, id, project: `${source}-${id}`, first: last - 3_600_000, last, days: { '2026-10-21': { [MODELS[source]]: { ...emptyBucket(), requests: 1, input: 100_000 } } },
@@ -38,8 +38,8 @@ test('the tools filter is one dropdown that opens shut, with a box for All and o
   const list = document.querySelector('#filter-menu-list')!;
   assert.ok(list.hasAttribute('hidden'));
   assert.equal(list.getAttribute('aria-label'), 'Show sessions of');
-  assert.deepEqual(texts(list.querySelectorAll('.multi-item')), ['All tools', 'Antigravity', 'DSH', 'Claude Code', 'Codex', 'Cursor']);
-  assert.deepEqual(ticked(document), ['antigravity', 'dsh', 'claude', 'codex', 'cursor'], 'every tool is ticked while none is picked');
+  assert.deepEqual(texts(list.querySelectorAll('.multi-item')), ['All tools', 'Antigravity', 'DSH', 'Claude Code', 'Codex', 'OpenCode', 'Cursor']);
+  assert.deepEqual(ticked(document), ['antigravity', 'dsh', 'claude', 'codex', 'opencode', 'cursor'], 'every tool is ticked while none is picked');
   assert.ok(document.querySelector('input[data-filter-all]')!.hasAttribute('checked'));
   assert.equal(document.querySelector('.slist')!.getAttribute('data-sources'), '');
 });
@@ -59,7 +59,7 @@ test('picking tools lists only their sessions, names them on the button and on t
   assert.match(two.querySelector('.scard.total .name')!.textContent!, /^Claude Code \+ Codex · 4 sessions$/);
 
   const three = page(month(SOURCES, 1), { sources: ['antigravity', 'claude', 'codex'] });
-  assert.equal(three.querySelector('[data-multi] .multi-label')!.textContent, '3 of 5 tools');
+  assert.equal(three.querySelector('[data-multi] .multi-label')!.textContent, '3 of 6 tools');
   assert.equal(shown(three).length, 3);
 });
 
@@ -67,7 +67,7 @@ test('every tool picked is the same as none picked, and a tool with no sessions 
   const all = page(month(), { sources: [...SOURCES] });
   assert.equal(all.querySelector('[data-multi] .multi-label')!.textContent, 'All tools');
   assert.equal(all.querySelector('.slist')!.getAttribute('data-sources'), '');
-  assert.equal(shown(all).length, 5);
+  assert.equal(shown(all).length, 6);
 
   const partial = month(['claude', 'codex']);
   const absent = page(partial, { sources: ['dsh'] });
@@ -167,10 +167,12 @@ test('ticking and unticking tools asks the extension for exactly the ticked tool
   const app = boot(month());
   app.toggle();
   app.tick('dsh', false);
-  assert.deepEqual(app.views().at(-1), ['antigravity', 'claude', 'codex', 'cursor']);
+  assert.deepEqual(app.views().at(-1), ['antigravity', 'claude', 'codex', 'opencode', 'cursor']);
   app.tick('antigravity', false);
   app.tick('claude', false);
   app.tick('cursor', false);
+  assert.deepEqual(app.views().at(-1), ['codex', 'opencode']);
+  app.tick('opencode', false);
   assert.deepEqual(app.views().at(-1), ['codex']);
   assert.equal(app.saves.at(-1)!.sources !== undefined && JSON.stringify(app.saves.at(-1)!.sources), '["codex"]');
 });

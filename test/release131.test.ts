@@ -83,24 +83,28 @@ test('usage runtime keeps raw requests in its worker, yields while loading histo
   try {
     // All tests run in a hermetic HOME. Populate the shared file with enough history to exercise worker aggregation.
     const { sharedStoreFile } = await import('../src/paths');
+    const { SqliteUsageStore } = await import('../src/sqliteStore');
+    const { ensureCutover } = await import('../src/cutover');
     const file = sharedStoreFile();
-    const store = await UsageStore.load(file);
-    await store.transaction(async checkpoint => {
-      store.addRecords(Array.from({ length: 20_000 }, (_, i) => record('worker-' + i, 1)));
-      await checkpoint(); await store.archive();
-    });
+    await ensureCutover(file, { skipInitialSnapshot: true });
+    const store = await SqliteUsageStore.open(file);
+    await store.addRecordsBatch(Array.from({ length: 20_000 }, (_, i) => record('worker-' + i, 1)));
+    store.close();
     let ticks = 0;
     const timer = setInterval(() => ticks++, 5);
     let loaded;
     try { loaded = await runtime.load(); } finally { clearInterval(timer); }
     assert.ok(ticks > 1, 'host event loop continues while the worker reads and aggregates history');
+    assert.equal(Boolean(loaded.unchanged), false, 'initial load returns full snapshot');
+    if (loaded.unchanged) throw new Error('expected full snapshot');
     assert.equal('records' in loaded.data, false, 'raw ledger never crosses back to host');
     assert.equal(loaded.data.days[day].claude!['claude-sonnet-4-6'].input, 20_000);
     const baseCfg = normalizeConfig({ antigravityEnabled: false, dshEnabled: false, claudeEnabled: false, codexEnabled: false });
     const proxiedCfg = new Proxy({ ...baseCfg, rates: new Proxy({ 'gemini-3.8-flash': new Proxy({ input: 1 }, {}) }, {}) }, {});
     const reply = await runtime.refresh(proxiedCfg);
     assert.equal(reply.result?.changed, 0);
-    assert.equal(reply.data.sourceHealth?.claude?.status, 'disabled');
+    const sourceHealth = reply.unchanged ? reply.sourceHealth : reply.data.sourceHealth;
+    assert.equal(sourceHealth?.claude?.status, 'disabled');
   } finally { runtime.dispose(); }
   });
 });

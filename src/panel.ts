@@ -17,12 +17,24 @@ export interface SessionProvider {
   enableCursorSync?(): Promise<void>;
 }
 
+const STAMP_TAG = /data-stamp-id="([^"]+)">([^<]*)</g;
+
+function splitStamps(html: string): { key: string; stamps: Record<string, string> } {
+  const stamps: Record<string, string> = {};
+  const key = html.replace(STAMP_TAG, (_m, id: string, val: string) => {
+    stamps[id] = val;
+    return `data-stamp-id="${id}"><`;
+  });
+  return { key, stamps };
+}
+
 export class UsagePanel {
   private static current: UsagePanel | undefined;
 
   /** The session whose drawer is open in the page, refreshed together with the rest. */
   private openKey: string | undefined;
   private lastBody: string | undefined;
+  private lastStamps = '';
   private lastDetail: { key: string; html: string } | undefined;
   private detailGeneration = 0;
   private pendingDetail?: { generation: number; scope: string; again: boolean };
@@ -72,13 +84,20 @@ export class UsagePanel {
     const { s, cfg } = this.latest;
     const body = renderBody(s, cfg, this.view);
     const theme = dashboardTheme(cfg.dashboardTheme);
-    const key = `${theme}\0${body}`;
+    const { key: bodyKey, stamps } = splitStamps(body);
+    const key = `${theme}\0${bodyKey}`;
+    const stampsJson = JSON.stringify(stamps);
     if (!force && key === this.lastBody) {
+      if (stampsJson !== this.lastStamps) {
+        this.lastStamps = stampsJson;
+        void this.panel.webview.postMessage({ type: 'stamps', stamps });
+      }
       // The overview did not change, but what an open popup reads from the log (a title, whether the log exists) may have.
       if (refreshDetail) void this.sendDetail(false);
       return;
     }
     this.lastBody = key;
+    this.lastStamps = stampsJson;
     void this.panel.webview.postMessage({ type: 'render', theme, html: body });
     if (refreshDetail) void this.sendDetail(false);
   }

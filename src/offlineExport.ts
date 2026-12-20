@@ -2,14 +2,16 @@ import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import * as path from 'path';
 import { recordedDshSession } from './collectors/dsh';
-import { listJsonl, type FileState } from './collectors/lines';
+import { listJsonl, type ProjectedFileState } from './collectors/lines';
+import { listOpenCodeDatabases } from './collectors/opencode';
+import { SqliteSession } from './collectors/sqlite';
 import type { Config } from './config';
 import { HOVER_STYLE } from './dashboardHover';
 import { OfflineSnapshot, SNAPSHOT_SCHEMA_VERSION, safeJsonForScript, snapshotToConfig } from './offlineSnapshot';
 import { dashboardTheme, renderBody, sessionView } from './panelRender';
 import { SCRIPT } from './panelScript';
 import { STYLE } from './panelStyle';
-import { claudeHome, codexHome, dataPaths, dshHome } from './paths';
+import { claudeHome, codexHome, dataPaths, dshHome, opencodeHome } from './paths';
 import { Pricing } from './pricing';
 import { activeSessionKeys } from './sessionActivity';
 import { findSessionLog, readSessionInfo, type SessionInfo } from './sessionInfo';
@@ -39,8 +41,8 @@ export interface CollectSessionInfosOptions {
  */
 export async function collectSessionInfos(
   sessions: Record<string, SessionRecord>,
-  files: Record<string, FileState>,
-  cfg: Pick<Config, 'antigravityHome' | 'dshHome' | 'claudeHome' | 'codexHome'>,
+  files: Record<string, ProjectedFileState>,
+  cfg: Pick<Config, 'antigravityHome' | 'dshHome' | 'claudeHome' | 'codexHome' | 'opencodeHome'>,
   options: CollectSessionInfosOptions = {},
 ): Promise<Record<string, SessionInfo | undefined>> {
   const entries = Object.entries(sessions);
@@ -59,6 +61,11 @@ export async function collectSessionInfos(
     if (!pending) { pending = listJsonl(root); listings.set(root, pending); }
     return pending;
   };
+  const hasOpenCode = entries.some(([, rec]) => rec.source === 'opencode');
+  let openCodeDbs: Promise<string[]> | undefined;
+  const listOpenCode = (): Promise<string[]> => (openCodeDbs ??= listOpenCodeDatabases(opencodeHome(cfg.opencodeHome)).catch(() => []));
+  const openCodeSqlite = hasOpenCode ? new SqliteSession(options.signal) : undefined;
+  const openCodeOptions = openCodeSqlite ? { databases: listOpenCode, sqlite: openCodeSqlite, signal: options.signal } : undefined;
   let next = 0;
   let done = 0;
 
@@ -73,9 +80,9 @@ export async function collectSessionInfos(
           const dsh = await recordedDshSession(files, rec.id, dshRoot, undefined, options.signal);
           if (dsh) infos[key] = { file: path.dirname(dsh.file), folder: true, title: dsh.title, firstPrompt: dsh.firstPrompt };
         } else if (isScanned(rec.source)) {
-          const file = await findSessionLog(rec.source, rec.id, brain, cfg, files, listLogs);
+          const file = await findSessionLog(rec.source, rec.id, brain, cfg, files, listLogs, openCodeOptions);
           throwIfAborted(options.signal);
-          if (file) infos[key] = await readSessionInfo(rec.source, file);
+          if (file) infos[key] = await readSessionInfo(rec.source, file, rec.id, openCodeOptions);
         }
       } catch (err) {
         if (err instanceof ExportCancelledError || options.signal?.aborted) throw new ExportCancelledError();
@@ -86,7 +93,11 @@ export async function collectSessionInfos(
     }
   };
 
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  try {
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  } finally {
+    await openCodeSqlite?.close();
+  }
   return infos;
 }
 
@@ -103,7 +114,7 @@ export interface BuildSnapshotOptions {
  * Clones the ledger before reading session logs so concurrent background polls cannot introduce drift.
  */
 export async function buildOfflineSnapshot(
-  data: Pick<StoreData, 'days' | 'sessions' | 'firstDay' | 'legacy' | 'health' | 'sourceHealth' | 'cursorSync' | 'files'>,
+  data: Pick<StoreData, 'days' | 'sessions' | 'firstDay' | 'health' | 'sourceHealth' | 'cursorSync'> & { legacy?: StoreData['legacy']; legacyHistory?: boolean; files: Record<string, ProjectedFileState> },
   cfg: Config,
   options: BuildSnapshotOptions,
 ): Promise<OfflineSnapshot> {
@@ -114,6 +125,7 @@ export async function buildOfflineSnapshot(
     sessions: data.sessions ?? {},
     firstDay: data.firstDay,
     legacy: data.legacy,
+    legacyHistory: data.legacyHistory,
     health: data.health,
     sourceHealth: data.sourceHealth,
     cursorSync: data.cursorSync,
@@ -129,6 +141,7 @@ export async function buildOfflineSnapshot(
     dshHome: cfg.dshHome,
     claudeHome: claudeHome(cfg.claudeHome),
     codexHome: codexHome(cfg.codexHome),
+    opencodeHome: opencodeHome(cfg.opencodeHome),
   }, {
     signal: options.signal,
     onProgress: options.onProgress,
@@ -150,12 +163,14 @@ export async function buildOfflineSnapshot(
       criticalThreshold: cfg.criticalThreshold,
       timeZone: cfg.timeZone,
       dashboardTheme: resolvedTheme,
+      ...(cfg.cursorSyncIntervalHours !== undefined ? { cursorSyncIntervalHours: cfg.cursorSyncIntervalHours } : {}),
     },
     data: {
       days: cloned.days,
       sessions: cloned.sessions,
       firstDay: cloned.firstDay,
       legacy: cloned.legacy,
+      ...(cloned.legacyHistory !== undefined ? { legacyHistory: cloned.legacyHistory } : {}),
       health: cloned.health,
       sourceHealth: cloned.sourceHealth,
       cursorSync: cloned.cursorSync,
