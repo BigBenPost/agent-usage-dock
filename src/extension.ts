@@ -491,7 +491,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const picked = await vscode.window.showOpenDialog({
       canSelectMany: false,
       openLabel: 'Import Backup',
-      filters: { 'Backup or ledger (.db.gz, .db, .json)': ['gz', 'db', 'json'] },
+      filters: { 'Backup, ledger or CSV (.db.gz, .db, .json, .csv)': ['gz', 'db', 'json', 'csv'] },
     });
     const uri = picked?.[0];
     if (!uri) return;

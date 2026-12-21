@@ -919,7 +919,7 @@ export interface LoadImportOptions {
   maxJsonBytes?: number;
 }
 
-/** Loads an external import candidate (v1–v3 JSON, cursor ledger JSON, or v4 portable `.db` / `.db.gz`). */
+/** Loads an external import candidate (v1–v3 JSON, Cursor ledger/CSV, or v4 portable `.db` / `.db.gz`). */
 export async function loadImportCandidate(
   file: string,
   tempDir: string,
@@ -970,7 +970,7 @@ export async function loadImportCandidate(
 
   const maxJsonBytes = options.maxJsonBytes ?? MAX_JSON_IMPORT_BYTES;
   if (stat.size > maxJsonBytes) {
-    throw new Error(`${file}: JSON import exceeds safety limit of ${maxJsonBytes} bytes`);
+    throw new Error(`${file}: ${/\.csv$/i.test(file) ? 'CSV' : 'JSON'} import exceeds safety limit of ${maxJsonBytes} bytes`);
   }
   const text = await fs.readFile(file, 'utf8');
   return { data: parseStoreData(text, file) };

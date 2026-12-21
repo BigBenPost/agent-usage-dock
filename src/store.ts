@@ -5,6 +5,7 @@ import { acquireFileLock } from './fileLock';
 import { Fence, fileStamp, publishPrivateFile, sweepOncePerProcess, tightenOwnedPath } from './privateFiles';
 import { aggregate, canonicalRecords, isUsageRecord, joinBaseline, LegacyBaseline, mergeLegacy, preferredRecord, pruneCoveredLegacy, sameAccounting, sameRecord, splitBaseline, usageRecordProblem } from './reconcile';
 import { cursorDailyRecords, CursorMatcher, isCursorDailyId, isCursorLedger, orderCursorIncoming, parseCursorLedger, shiftDay } from './cursorLedger';
+import { cursorCsvRecords, isCursorCsvHeader } from './cursorCsv';
 import { isByModel, isDay, isDays, isLegacy, isSessionTotal, isSessionTotals, isTime } from './validation';
 import { FileState, safeModel } from './collectors/lines';
 import { DayRecord, SessionRecord, Source, UsageRecord } from './types';
@@ -84,18 +85,27 @@ const SHAPES: [key: keyof StoreData | 'legacySessions', required: boolean, ok: (
 /** Parses a store file's text, or throws an InvalidStoreError saying which part is wrong. */
 export function parseStoreData(text: string, file: string, sourceMtimeMs?: number): StoreData {
   let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch (err) {
-    throw new InvalidStoreError(file, `not valid JSON (${(err as Error).message})`);
-  }
-  if (!isRecord(data)) throw new InvalidStoreError(file, 'does not hold a usage store');
-  if (isCursorLedger(data)) {
+  if (/\.csv$/i.test(file) || isCursorCsvHeader(text)) {
     try {
-      const parsed = parseCursorLedger(data);
-      const records = [...parsed.events, ...cursorDailyRecords(parsed.daily, parsed.events)];
+      const records = cursorCsvRecords(text);
       data = { version: 3, records: Object.fromEntries(records.map((rec) => [rec.id, rec])), days: {}, files: {} };
-    } catch (err) { throw new InvalidStoreError(file, `not a usage ledger of Cursor: ${(err as Error).message}`); }
+    } catch (err) {
+      throw new InvalidStoreError(file, `not a Cursor usage CSV: ${(err as Error).message}`);
+    }
+  } else {
+    try {
+      data = JSON.parse(text);
+    } catch (err) {
+      throw new InvalidStoreError(file, `not valid JSON (${(err as Error).message})`);
+    }
+    if (!isRecord(data)) throw new InvalidStoreError(file, 'does not hold a usage store');
+    if (isCursorLedger(data)) {
+      try {
+        const parsed = parseCursorLedger(data);
+        const records = [...parsed.events, ...cursorDailyRecords(parsed.daily, parsed.events)];
+        data = { version: 3, records: Object.fromEntries(records.map((rec) => [rec.id, rec])), days: {}, files: {} };
+      } catch (err) { throw new InvalidStoreError(file, `not a usage ledger of Cursor: ${(err as Error).message}`); }
+    }
   }
   if (!isRecord(data)) throw new InvalidStoreError(file, 'does not hold a usage store');
   if (data.version !== undefined && data.version !== 1 && data.version !== 2 && data.version !== 3) throw new Error(file + ': unsupported store version ' + data.version);

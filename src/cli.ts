@@ -23,7 +23,7 @@ const USAGE = `agent-usage-dock CLI
                     [--home PATH] [--dsh-home PATH] [--claude-home PATH] [--codex-home PATH]
                     [--cursor-monitor-home PATH] [--opencode-home PATH]
                                       read selected local logs (default: antigravity)
-  node cli.js import <file>           import and merge a v1-v3 JSON store, Cursor ledger, or v4 .db/.db.gz
+  node cli.js import <file>           import and merge a v1-v3 JSON store, Cursor ledger/CSV, or v4 .db/.db.gz
   node cli.js export <file>           export a v3 JSON snapshot from the shared store (read-only)
   node cli.js export --rollback <dir> export a consistent v3 store + archive + SHA256SUMS pair for rollback
   node cli.js restore <backup.db.gz>  restore the shared store in-place from a validated .db.gz snapshot

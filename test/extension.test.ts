@@ -433,6 +433,8 @@ test('Export Backup saves a portable .db.gz named for the device and Import Back
     await app.command('agyTokenTracker.importBackup')();
     assert.match(fake.infos.at(-1) ?? '', /Already up to date.*this device/);
     assert.equal(fake.openDialogOptions && (fake.openDialogOptions as { canSelectMany?: boolean }).canSelectMany, false);
+    const openFilters = Object.values((fake.openDialogOptions as { filters?: Record<string, string[]> }).filters ?? {}).flat();
+    assert.ok(openFilters.includes('csv'), 'Import Backup file filter includes csv');
   } finally { await app.close(); }
 });
 

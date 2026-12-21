@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 — 2026-12-21
+
+- Support importing Cursor dashboard usage-export CSV files via `cli.js import <file.csv>` and the VS Code **Import Backup** command, sharing the `cursor-usage-monitor` event ID scheme and `CursorMatcher` deduplication so overlapping imports never double-count; Cursor's charged `Cost` and user email are ignored and zero-token rows count as requests only.
+
 ## 1.5.0 — 2026-12-19
 
 - Migrate storage from monolithic JSON (`~/.agy-token-tracker/usage-v3.json`) to a single owner-only (`0600`) SQLite WAL database at **`~/.agent-usage-dock/usage.db`** (override via `AGENT_USAGE_DOCK_HOME`, with `AGY_TOKEN_TRACKER_HOME` and `AGY_TOKEN_MONITOR_HOME` kept as fallbacks). Legacy `~/.agy-token-tracker/usage-v3.json` is migrated automatically on first run and replaced with a version-4 tombstone so older `1.4.1` builds fail closed instead of rebuilding v3 from archive.

@@ -60,7 +60,7 @@ function cliEnv(home: string, storeDir = path.join(home, 'shared')): NodeJS.Proc
 test('Phase 2: SCHEMA_VERSION is a fixed 1005000 schema constant, not package.json derived', async () => {
   const pkg = JSON.parse(await fs.readFile(path.join(process.cwd(), 'package.json'), 'utf8')) as { version: string };
   const { APP_VERSION } = await import('../src/db');
-  assert.equal(pkg.version, '1.5.0');
+  assert.equal(pkg.version, '1.5.1');
   assert.equal(APP_VERSION, pkg.version);
   assert.equal(SCHEMA_VERSION, 1_005_000);
   assert.equal(MIN_COMPATIBLE_SCHEMA_VERSION, 1_005_000);

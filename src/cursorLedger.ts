@@ -39,6 +39,37 @@ function problemWith(event: unknown): string | undefined {
   return undefined;
 }
 
+/** Builds the stable event-level Cursor id base (`cursor:<ms>:<10-char digest>`) shared by ledger and CSV imports. */
+export function cursorEventBaseId(time: number, model: string, input: number, output: number, cacheRead: number, cacheWrite: number): string {
+  const digest = createHash('sha256').update([model, input, output, cacheRead, cacheWrite].join('|')).digest('hex').slice(0, 10);
+  return `cursor:${time}:${digest}`;
+}
+
+/** Builds a Cursor event UsageRecord with deterministic duplicate-event suffixing via `taken`. */
+export function cursorRecordFromEvent(
+  taken: Map<string, number>,
+  time: number,
+  model: string,
+  input: number,
+  output: number,
+  cacheRead: number,
+  cacheWrite: number,
+  session?: string,
+): UsageRecord {
+  const base = cursorEventBaseId(time, model, input, output, cacheRead, cacheWrite);
+  const again = taken.get(base) ?? 0;
+  taken.set(base, again + 1);
+  return {
+    id: again ? `${base}:${again}` : base,
+    source: 'cursor',
+    day: new Date(time).toISOString().slice(0, 10),
+    model,
+    tokens: { input, cacheRead, cacheWrite, cacheWrite1h: 0, output },
+    ...(session ? { session } : {}),
+    ts: time,
+  };
+}
+
 /**
  * The events as requests of Cursor. A request's id is made of its time and a digest of its model and token counts, and a counter for
  * identical ones, so reading the ledger again, or a later version of it, finds the same requests whatever their place in the file.
@@ -51,20 +82,8 @@ export function cursorRecords(ledger: { events: unknown[] }): UsageRecord[] {
     const problem = problemWith(event);
     if (problem) throw new Error(`event ${index + 1} ${problem}`);
     const [time, model, input, output, cacheRead, cacheWrite, , , conversation] = event as [number, string, number, number, number, number, unknown, unknown, unknown];
-    const digest = createHash('sha256').update([model, input, output, cacheRead, cacheWrite].join('|')).digest('hex').slice(0, 10);
-    const base = `cursor:${time}:${digest}`;
-    const again = taken.get(base) ?? 0;
-    taken.set(base, again + 1);
     const session = typeof conversation === 'string' && /^[\w-]{1,100}$/.test(conversation) ? conversation : undefined;
-    return {
-      id: again ? `${base}:${again}` : base,
-      source: 'cursor',
-      day: new Date(time).toISOString().slice(0, 10),
-      model,
-      tokens: { input, cacheRead, cacheWrite, cacheWrite1h: 0, output },
-      ...(session ? { session } : {}),
-      ts: time,
-    };
+    return cursorRecordFromEvent(taken, time, model, input, output, cacheRead, cacheWrite, session);
   });
 }
 
@@ -166,7 +185,7 @@ function cursorTokenKey(rec: UsageRecord): string {
 }
 
 function cursorExactKey(rec: UsageRecord): string {
-  return `${safeModel(rec.model)}|${cursorTokenKey(rec)}`;
+  return `${rec.model}|${cursorTokenKey(rec)}`;
 }
 
 function cursorRenameKey(rec: UsageRecord): string {
@@ -179,7 +198,7 @@ function cursorRenameKey(rec: UsageRecord): string {
  */
 export function orderCursorIncoming(records: readonly UsageRecord[]): UsageRecord[] {
   return [...records].sort((a, b) =>
-    Number(safeModel(a.model) === UNKNOWN_MODEL) - Number(safeModel(b.model) === UNKNOWN_MODEL)
+    Number(a.model === UNKNOWN_MODEL) - Number(b.model === UNKNOWN_MODEL)
     || Number(!a.session) - Number(!b.session),
   );
 }
@@ -220,11 +239,11 @@ export class CursorMatcher {
 
     if (!id) {
       const renameSlots = (this.renameGroups.get(cursorRenameKey(rec)) ?? []).filter(candidate => !this.used.has(candidate));
-      if (safeModel(rec.model) === UNKNOWN_MODEL) {
+      if (rec.model === UNKNOWN_MODEL) {
         id = renameSlots.find(candidate => this.held[candidate].session === rec.session);
       } else {
         id = renameSlots.find(candidate =>
-          this.held[candidate].session === rec.session && safeModel(this.held[candidate].model) === UNKNOWN_MODEL,
+          this.held[candidate].session === rec.session && this.held[candidate].model === UNKNOWN_MODEL,
         );
       }
     }

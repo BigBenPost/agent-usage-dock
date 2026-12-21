@@ -35,7 +35,7 @@ function resolveAppVersion(): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return '1.5.0';
+  return '1.5.1';
 }
 
 /** Encodes `major.minor.patch` as a 32-bit SQLite `PRAGMA user_version` integer (`major*1e6 + minor*1e3 + patch`). */
