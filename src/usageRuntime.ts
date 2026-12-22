@@ -5,6 +5,7 @@ import type { ProjectedFileState } from './collectors/lines';
 import type { Config } from './config';
 import type { ScanProgress } from './ingest';
 import type { StoreData } from './store';
+import type { ExportScope } from './exportScope';
 import type { refreshUsage } from './scan';
 
 /** Slim UI facts only: request ledger, full legacy baseline, and non-UI file cursor metadata stay in the worker (A28). */
@@ -19,6 +20,7 @@ export interface ExportBackupSummary {
   path: string;
   deviceId?: string;
   recordCount: number;
+  scope?: ExportScope;
 }
 
 export interface ImportBackupSummary {
@@ -27,6 +29,7 @@ export interface ImportBackupSummary {
   afterRecords: number;
   sourceDeviceId?: string;
   sameDevice: boolean;
+  exportScope?: ExportScope;
 }
 
 export interface FullRuntimeReply {
@@ -162,9 +165,9 @@ export class UsageRuntime {
     );
   }
 
-  /** Writes a validated portable `.db.gz` to a user-chosen path without touching the store's snapshots. */
-  exportBackup(targetPath: string): Promise<RuntimeReply> {
-    return this.request({ type: 'exportBackup', targetPath }, true);
+  /** Writes a validated portable `.db.gz` (full or filtered by `scope`) to a user-chosen path without touching the store's snapshots. */
+  exportBackup(targetPath: string, scope?: ExportScope): Promise<RuntimeReply> {
+    return this.request({ type: 'exportBackup', targetPath, ...(scope ? { scope } : {}) }, true);
   }
 
   /** Merges another device's backup into the store and returns the fresh snapshot plus provenance counts. */

@@ -565,3 +565,84 @@ test('Import Backup imports cross-device records with added > 0 and drains latch
     await app.close();
   }
 });
+
+test('Export Backup and Export CSV support month, multi-month, and UTC date-range scopes and cancel paths', async () => {
+  const mkLine = (day: string, n: number, session: string) => JSON.stringify({
+    type: 'assistant', timestamp: `${day}T10:0${n}:00.000Z`, sessionId: session, requestId: `req_${session}_${n}`, uuid: `u_${session}_${n}`, cwd: '/work/proj',
+    message: { id: `msg_${session}_${n}`, model: 'claude-sonnet-5-5', usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+  });
+  const app = await launch({
+    logs: false,
+    prepare: async (root) => {
+      await fs.writeFile(
+        path.join(root, 'claude', 'projects', 'proj', 'multi-month.jsonl'),
+        [
+          mkLine('2026-10-15', 1, 'sess-oct'),
+          mkLine('2026-11-20', 2, 'sess-nov'),
+          mkLine('2026-12-05', 3, 'sess-dec1'),
+          mkLine('2026-12-20', 4, 'sess-dec2'),
+        ].join('\n') + '\n',
+      );
+    },
+  });
+  try {
+    await polled(app);
+    const deviceId = (readV4(app.storeFile) as { deviceId: string }).deviceId;
+
+    // 1. Export Backup: single latest month (2026-12)
+    const decGz = path.join(app.root, 'export-dec.db.gz');
+    fake.saveTo = decGz;
+    fake.quickPickAnswers.push(choices => choices.find((c: { label: string }) => /2026-12/.test(c.label)));
+    await app.command('agyTokenTracker.exportBackup')();
+    const saveOpts = fake.saveDialogOptions as { defaultUri?: { fsPath?: string } };
+    assert.match(saveOpts.defaultUri?.fsPath ?? '', new RegExp(`agent-usage-dock-${deviceId}-2026-12\\.db\\.gz$`));
+    assert.match(fake.infos.at(-1) ?? '', /Exported 2 records \(2026-12\)/);
+
+    // Importing the scoped backup back reports its scope in the toast
+    fake.openTo = decGz;
+    await app.command('agyTokenTracker.importBackup')();
+    assert.match(fake.infos.at(-1) ?? '', /\(2026-12\).*this device/);
+
+    // 2. Export Backup: Choose months… (multi-month: 2026-10 + 2026-12)
+    const multiGz = path.join(app.root, 'export-multi.db.gz');
+    fake.saveTo = multiGz;
+    fake.quickPickAnswers.push(
+      choices => choices.find((c: { label: string }) => /Choose months/.test(c.label)),
+      choices => choices.filter((c: { label: string }) => c.label === '2026-10' || c.label === '2026-12'),
+    );
+    await app.command('agyTokenTracker.exportBackup')();
+    assert.match((fake.saveDialogOptions as { defaultUri?: { fsPath?: string } }).defaultUri?.fsPath ?? '', new RegExp(`agent-usage-dock-${deviceId}-2026-10_2026-12\\.db\\.gz$`));
+    assert.match(fake.infos.at(-1) ?? '', /Exported 3 records \(2026-10, 2026-12\)/);
+
+    // 3. Export CSV: UTC date range (2026-11-01..2026-12-10)
+    const rangeCsv = path.join(app.root, 'export-range.csv');
+    fake.saveTo = rangeCsv;
+    fake.quickPickAnswers.push(choices => choices.find((c: { label: string }) => /Date range/.test(c.label)));
+    fake.inputAnswers.push('2026-11-01', '2026-12-10');
+    await app.command('agyTokenTracker.exportCsv')();
+    assert.match((fake.saveDialogOptions as { defaultUri?: { fsPath?: string } }).defaultUri?.fsPath ?? '', /agent-usage-dock-2026-11-01_to_2026-12-10\.csv$/);
+    const csvText = await fs.readFile(rangeCsv, 'utf8');
+    assert.match(csvText, /2026-11-20/);
+    assert.match(csvText, /2026-12-05/);
+    assert.doesNotMatch(csvText, /2026-10-15/);
+    assert.doesNotMatch(csvText, /2026-12-20/);
+
+    // 4. Empty date range notifies and skips save dialog
+    const emptyCsv = path.join(app.root, 'should-not-exist.csv');
+    fake.saveTo = emptyCsv;
+    fake.quickPickAnswers.push(choices => choices.find((c: { label: string }) => /Date range/.test(c.label)));
+    fake.inputAnswers.push('2025-01-01', '2025-01-31');
+    await app.command('agyTokenTracker.exportCsv')();
+    assert.match(fake.infos.at(-1) ?? '', /no usage recorded for 2025-01-01\.\.2025-01-31/);
+    await assert.rejects(fs.stat(emptyCsv));
+
+    // 5. Cancelling scope QuickPick aborts quietly without opening save dialog
+    const cancelGz = path.join(app.root, 'cancelled.db.gz');
+    fake.saveTo = cancelGz;
+    fake.quickPickAnswers.push(() => undefined);
+    await app.command('agyTokenTracker.exportBackup')();
+    await assert.rejects(fs.stat(cancelGz));
+  } finally {
+    await app.close();
+  }
+});

@@ -98,7 +98,7 @@ async function collectCandidates(dbFile: string, tmpDir: string): Promise<Recove
   for (const snapFile of await listV4Snapshots(backupDir(dbFile))) {
     try {
       const verdict = await validateV4SnapshotFile(snapFile, tmpDir);
-      if (verdict.valid) {
+      if (verdict.valid && !verdict.meta.exportScope) {
         candidates.push({
           label: path.basename(snapFile),
           recordsRev: verdict.meta.recordsRev,

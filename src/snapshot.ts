@@ -9,17 +9,21 @@ import {
   classifyDatabase,
   CorruptDatabaseError,
   ForeignDatabaseError,
+  iterateRowsAsArrays,
   loadNodeSqlite,
   parseStoreMeta,
   readMetaMap,
+  RECORD_SELECT_COLS,
   setMeta,
   sqliteOpenPath,
+  withReadSnapshot,
   type DbHandle,
   type LoadedStore,
 } from './db';
-import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
+import type { DatabaseSync as DatabaseSyncType, SQLInputValue } from 'node:sqlite';
 import {
   gunzipToFile,
+  initWorkingSchema,
   loadValidatedStore,
   MAX_DECOMPRESSED_BACKUP_BYTES,
   replaceDatabaseContents,
@@ -28,9 +32,17 @@ import {
   type ValidationResult,
 } from './sqliteStore';
 import { backupDir, type ArchiveLedger } from './backup';
-import { splitBaseline } from './reconcile';
+import { aggregate, splitBaseline } from './reconcile';
 import { privateDirectory, publishPrivateFile, syncDir } from './privateFiles';
 import { isDays } from './validation';
+import {
+  createDayMatcher,
+  filterLegacyByScope,
+  formatExportScope,
+  normalizeExportScope,
+  type ExportScope,
+} from './exportScope';
+import type { UsageRecord } from './types';
 
 export type SnapshotKind = 'daily' | 'pre-rebuild' | 'pre-restore' | 'flush';
 
@@ -134,19 +146,35 @@ export interface PortableExportResult {
   file: string;
   recordsRev: number;
   recordCount: number;
+  scope?: ExportScope;
 }
 
 /**
  * Exports a validated portable `.db.gz` to an arbitrary target (for example an external drive) without
- * touching `backups/` or `meta.snapshot_rev`. VACUUM INTO runs in a private temp folder on the store's
- * filesystem, then the gzip is written atomically next to the target (same-filesystem rename), with
- * best-effort 0600/fsync that falls back cleanly on filesystems that do not support them.
+ * touching `backups/` or `meta.snapshot_rev`. Full exports use `VACUUM INTO` in a private temp folder;
+ * scoped exports (by UTC month or date range) stream matching rows into a fresh portable SQLite DB with
+ * `meta.export_scope` so `import` merges cleanly while `restore`/`recover` refuse to overwrite the full store.
  */
 export async function exportPortableSnapshotTo(
   dbFile: string,
   targetPath: string,
-  options: { onProgress?: () => void } = {},
+  options: { onProgress?: () => void; scope?: ExportScope } = {},
 ): Promise<PortableExportResult> {
+  const scope = options.scope ? normalizeExportScope(options.scope) : undefined;
+  const cls = await classifyDatabase(dbFile);
+  if (cls.kind === 'corrupt-physical') {
+    throw new CorruptDatabaseError(dbFile, cls.reason, true);
+  }
+  if (cls.kind === 'upgradeable-v150') {
+    throw new ForeignDatabaseError(dbFile, 'cannot export legacy KV records store before upgrade; open the extension or run "cli.js flush"');
+  }
+  if (cls.kind !== 'working') {
+    const detail = 'reason' in cls
+      ? cls.reason
+      : ('userVersion' in cls ? `user_version ${cls.userVersion}` : 'store does not exist or is uninitialized');
+    throw new ForeignDatabaseError(dbFile, `cannot export ${cls.kind} store (${detail})`);
+  }
+
   const { DatabaseSync } = loadNodeSqlite();
   const dir = backupDir(dbFile);
   await privateDirectory(dir);
@@ -161,14 +189,78 @@ export async function exportPortableSnapshotTo(
   try {
     const ro = new DatabaseSync(sqliteOpenPath(dbFile), { readOnly: true, timeout: BUSY_TIMEOUT_MS });
     try {
-      recordsRev = parseStoreMeta(readMetaMap(ro)).recordsRev;
-      const pre = await fs.open(rawDb, 'wx', 0o600);
-      await pre.close();
-      try {
-        ro.prepare('VACUUM INTO ?').run(sqliteOpenPath(rawDb));
-      } catch {
-        await fs.rm(rawDb, { force: true });
-        ro.prepare('VACUUM INTO ?').run(sqliteOpenPath(rawDb));
+      if (!scope) {
+        recordsRev = parseStoreMeta(readMetaMap(ro)).recordsRev;
+        const pre = await fs.open(rawDb, 'wx', 0o600);
+        await pre.close();
+        try {
+          ro.prepare('VACUUM INTO ?').run(sqliteOpenPath(rawDb));
+        } catch {
+          await fs.rm(rawDb, { force: true });
+          ro.prepare('VACUUM INTO ?').run(sqliteOpenPath(rawDb));
+          if (process.platform !== 'win32') await fs.chmod(rawDb, 0o600);
+        }
+      } else {
+        const pre = await fs.open(rawDb, 'wx', 0o600);
+        await pre.close();
+        const outDb = new DatabaseSync(sqliteOpenPath(rawDb), { timeout: BUSY_TIMEOUT_MS });
+        try {
+          initWorkingSchema(outDb, { epoch: randomUUID() });
+          withReadSnapshot(ro, () => {
+            const srcMeta = parseStoreMeta(readMetaMap(ro));
+            recordsRev = srcMeta.recordsRev;
+            const matches = createDayMatcher(scope);
+            const matchedSessions = new Set<string>();
+            let earliestDay: string | undefined;
+            let matchedCount = 0;
+
+            outDb.exec('BEGIN IMMEDIATE');
+            try {
+              const ins = outDb.prepare(`INSERT INTO records(${RECORD_SELECT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+              const sel = ro.prepare(`SELECT ${RECORD_SELECT_COLS} FROM records`);
+              for (const vals of iterateRowsAsArrays(sel)) {
+                const day = typeof vals[2] === 'string' ? vals[2] : String(vals[2] ?? '');
+                if (!matches(day)) continue;
+                ins.run(...(vals as SQLInputValue[]));
+                matchedCount++;
+                if (earliestDay === undefined || day < earliestDay) earliestDay = day;
+                const source = typeof vals[1] === 'string' ? vals[1] : String(vals[1] ?? '');
+                const session = typeof vals[5] === 'string' ? vals[5] : undefined;
+                if (session) matchedSessions.add(`${source}:${session}`);
+              }
+
+              const filteredLegacy = filterLegacyByScope(srcMeta.legacy, scope);
+              if (filteredLegacy) {
+                for (const day of Object.keys(filteredLegacy.days)) {
+                  if (earliestDay === undefined || day < earliestDay) earliestDay = day;
+                }
+                for (const key of Object.keys(filteredLegacy.sessions ?? {})) {
+                  matchedSessions.add(key);
+                }
+              }
+
+              if (matchedCount === 0 && !filteredLegacy) {
+                throw new Error(`No usage records found for ${formatExportScope(scope)}`);
+              }
+
+              setMeta(outDb, 'records_rev', srcMeta.recordsRev);
+              if (srcMeta.deviceId) setMeta(outDb, 'device_id', srcMeta.deviceId);
+              setMeta(outDb, 'export_scope', scope);
+              if (filteredLegacy) setMeta(outDb, 'legacy', filteredLegacy);
+              if (earliestDay) setMeta(outDb, 'firstDay', earliestDay);
+              if (srcMeta.hiddenSessions?.length) {
+                const filteredHidden = srcMeta.hiddenSessions.filter(key => matchedSessions.has(key));
+                if (filteredHidden.length > 0) setMeta(outDb, 'hiddenSessions', filteredHidden);
+              }
+              outDb.exec('COMMIT');
+            } catch (err) {
+              try { if (outDb.isTransaction) outDb.exec('ROLLBACK'); } catch { /* ignore */ }
+              throw err;
+            }
+          });
+        } finally {
+          outDb.close();
+        }
         if (process.platform !== 'win32') await fs.chmod(rawDb, 0o600);
       }
     } finally {
@@ -202,7 +294,7 @@ export async function exportPortableSnapshotTo(
       await fs.rm(gzTmp, { force: true }).catch(() => undefined);
     }
     try { await syncDir(path.dirname(target)); } catch { /* best effort */ }
-    return { file: target, recordsRev, recordCount };
+    return { file: target, recordsRev, recordCount, ...(scope ? { scope } : {}) };
   } catch (err) {
     await fs.rm(gzTmp, { force: true }).catch(() => undefined);
     throw err;
@@ -335,6 +427,9 @@ export async function restoreFromSnapshot(handle: DbHandle, backupGzFile: string
   try {
     const restored = await loadV4SnapshotFile(backupGzFile, tmpDir);
     if (!restored.valid) throw new Error(`${backupGzFile}: invalid snapshot (${restored.reason})`);
+    if (restored.meta.exportScope) {
+      throw new Error(`${backupGzFile}: partial export (${formatExportScope(restored.meta.exportScope)}) cannot be used with restore because it would replace the full store; use "import" instead`);
+    }
 
     const pre = await publishSnapshot(handle.file, 'pre-restore', { now });
     const result = await handle.withWriteTransaction(db => {
@@ -384,15 +479,60 @@ async function loadValidatedExportStore(dbFile: string): Promise<LoadedStore> {
   }
 }
 
-/** Snapshot-reads `dbFile` and writes a v3 JSON export with `0600` + `fsync` + dir `fsync`. */
-export async function exportV3Json(dbFile: string, outFile: string): Promise<{ recordCount: number; days: number; sessions: number }> {
+/** Snapshot-reads `dbFile` and writes a v3 JSON export (full or filtered by `scope`) with `0600` + `fsync` + dir `fsync`. */
+export async function exportV3Json(
+  dbFile: string,
+  outFile: string,
+  options: { scope?: ExportScope } = {},
+): Promise<{ recordCount: number; days: number; sessions: number; scope?: ExportScope }> {
+  const scope = options.scope ? normalizeExportScope(options.scope) : undefined;
   const loaded = await loadValidatedExportStore(dbFile);
-  const payload = JSON.stringify({ ...loaded.data, ...splitBaseline(loaded.data.legacy) });
-  await publishPrivateFile(outFile, payload);
+  if (!scope) {
+    const payload = JSON.stringify({ ...loaded.data, ...splitBaseline(loaded.data.legacy) });
+    await publishPrivateFile(outFile, payload);
+    return {
+      recordCount: loaded.recordCount,
+      days: Object.keys(loaded.data.days).length,
+      sessions: Object.keys(loaded.data.sessions ?? {}).length,
+    };
+  }
+
+  const matches = createDayMatcher(scope);
+  const records: Record<string, UsageRecord> = {};
+  const matchedSessions = new Set<string>();
+  for (const [id, rec] of Object.entries(loaded.data.records)) {
+    if (!matches(rec.day)) continue;
+    records[id] = rec;
+    if (rec.session) matchedSessions.add(`${rec.source}:${rec.session}`);
+  }
+  const legacy = filterLegacyByScope(loaded.data.legacy, scope);
+  for (const key of Object.keys(legacy?.sessions ?? {})) matchedSessions.add(key);
+
+  const recordCount = Object.keys(records).length;
+  if (recordCount === 0 && !legacy) {
+    throw new Error(`No usage records found for ${formatExportScope(scope)}`);
+  }
+
+  const hiddenSessions = loaded.data.hiddenSessions?.filter(key => matchedSessions.has(key));
+  const totals = aggregate(records, legacy, hiddenSessions, true);
+  if (!isDays(totals.days)) throw new Error('Derived days failed validation');
+
+  const scopedData = {
+    version: 3 as const,
+    records,
+    days: totals.days,
+    sessions: totals.sessions,
+    ...(totals.firstDay ? { firstDay: totals.firstDay } : {}),
+    ...(hiddenSessions?.length ? { hiddenSessions } : {}),
+    files: {},
+    ...splitBaseline(legacy),
+  };
+  await publishPrivateFile(outFile, JSON.stringify(scopedData));
   return {
-    recordCount: loaded.recordCount,
-    days: Object.keys(loaded.data.days).length,
-    sessions: Object.keys(loaded.data.sessions ?? {}).length,
+    recordCount,
+    days: Object.keys(totals.days).length,
+    sessions: Object.keys(totals.sessions).length,
+    scope,
   };
 }
 

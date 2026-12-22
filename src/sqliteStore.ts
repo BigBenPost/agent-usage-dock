@@ -62,6 +62,7 @@ import {
 } from './reconcile';
 import { parseStoreData, type ImportedDeviceRecord, type StoreData } from './store';
 import { compareCodeUnits, isDay, isLegacy } from './validation';
+import { isExportScope, type ExportScope } from './exportScope';
 import { safeModel, type FileState } from './collectors/lines';
 import { emptyBucket, TOKEN_KEYS, type DayRecord, type SessionRecord, type Source, type TokenBucket, type UsageRecord } from './types';
 import { accountingKey } from './projection';
@@ -266,6 +267,12 @@ function validateHeaderAndMeta(db: DatabaseSyncType): HeaderValidation {
       const fd = JSON.parse(rawFirstDay);
       if (typeof fd !== 'string' || !isDay(fd)) return { valid: false, reason: 'invalid meta.firstDay' };
     } catch { return { valid: false, reason: 'invalid meta.firstDay JSON' }; }
+  }
+  const rawExportScope = metaMap.get('export_scope');
+  if (rawExportScope !== undefined) {
+    try {
+      if (!isExportScope(JSON.parse(rawExportScope))) return { valid: false, reason: 'invalid meta.export_scope' };
+    } catch { return { valid: false, reason: 'invalid meta.export_scope JSON' }; }
   }
   return { valid: true, meta: parseStoreMeta(metaMap) };
 }
@@ -893,10 +900,11 @@ export function replaceDatabaseContents(
   writeLastWriter(db);
 }
 
-/** A loaded import candidate plus the device identity of a v4 backup, when it carries one. */
+/** A loaded import candidate plus the device identity and optional partial scope of a v4 backup. */
 export interface ImportCandidate {
   data: StoreData;
   sourceDeviceId?: string;
+  exportScope?: ExportScope;
 }
 
 async function isGzipMagic(file: string): Promise<boolean> {
@@ -950,7 +958,11 @@ export async function loadImportCandidate(
       try {
         const res = loadValidatedStore(db);
         if (!res.valid) throw new Error(`${file}: invalid backup database (${res.reason})`);
-        return { data: res.data, ...(res.meta.deviceId ? { sourceDeviceId: res.meta.deviceId } : {}) };
+        return {
+          data: res.data,
+          ...(res.meta.deviceId ? { sourceDeviceId: res.meta.deviceId } : {}),
+          ...(res.meta.exportScope ? { exportScope: res.meta.exportScope } : {}),
+        };
       } finally { db.close(); }
     } finally {
       await fs.rm(unzipped, { force: true }).catch(() => undefined);
@@ -964,7 +976,11 @@ export async function loadImportCandidate(
     try {
       const res = loadValidatedStore(db);
       if (!res.valid) throw new Error(`${file}: invalid SQLite database (${res.reason})`);
-      return { data: res.data, ...(res.meta.deviceId ? { sourceDeviceId: res.meta.deviceId } : {}) };
+      return {
+        data: res.data,
+        ...(res.meta.deviceId ? { sourceDeviceId: res.meta.deviceId } : {}),
+        ...(res.meta.exportScope ? { exportScope: res.meta.exportScope } : {}),
+      };
     } finally { db.close(); }
   }
 
@@ -1260,7 +1276,7 @@ export class SqliteUsageStore {
   async absorb(
     file: string,
     options: { signal?: AbortSignal; onWaitProgress?: (elapsedMs: number) => void; maxDecompressedBytes?: number; maxJsonBytes?: number } = {},
-  ): Promise<{ ok: false } | { ok: true; beforeRecords: number; afterRecords: number; added: number; sourceDeviceId?: string; sameDevice: boolean }> {
+  ): Promise<{ ok: false } | { ok: true; beforeRecords: number; afterRecords: number; added: number; sourceDeviceId?: string; sameDevice: boolean; exportScope?: ExportScope }> {
     options.signal?.throwIfAborted();
     const tempDir = path.join(path.dirname(this.file), 'backups', `.import-${process.pid}-${randomUUID()}`);
     let candidate: ImportCandidate | undefined;
@@ -1286,7 +1302,7 @@ export class SqliteUsageStore {
       onInvalidate: () => this.reload(),
     });
     this.reload();
-    return { ok: true, ...result };
+    return { ok: true, ...result, ...(candidate.exportScope ? { exportScope: candidate.exportScope } : {}) };
   }
 
   async pruneFiles(roots: readonly string[], exactFiles: readonly string[] = []): Promise<number> {

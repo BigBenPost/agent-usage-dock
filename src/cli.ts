@@ -12,9 +12,11 @@ import {
 import { refreshUsageV4 } from './ingest';
 import { legacyDirFor, sharedDir, sharedStoreFile } from './paths';
 import { checkPosixHolders, legacyDiskBytes, recoverStore } from './recover';
-import { exportRollbackPair, exportV3Json, publishSnapshot, restoreFromSnapshot } from './snapshot';
+import { exportPortableSnapshotTo, exportRollbackPair, exportV3Json, publishSnapshot, restoreFromSnapshot } from './snapshot';
+import { formatExportScope, isMonth, normalizeExportScope, type ExportScope } from './exportScope';
 import { SqliteUsageStore, validateStore } from './sqliteStore';
 import { SOURCE_LABELS, SOURCES, type Source } from './types';
+import { isDay } from './validation';
 
 suppressSqliteExperimentalWarning();
 
@@ -24,7 +26,8 @@ const USAGE = `agent-usage-dock CLI
                     [--cursor-monitor-home PATH] [--opencode-home PATH]
                                       read selected local logs (default: antigravity)
   node cli.js import <file>           import and merge a v1-v3 JSON store, Cursor ledger/CSV, or v4 .db/.db.gz
-  node cli.js export <file>           export a v3 JSON snapshot from the shared store (read-only)
+  node cli.js export <file> [--month YYYY-MM[,...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+                                      export a v3 JSON or portable .db.gz snapshot (read-only)
   node cli.js export --rollback <dir> export a consistent v3 store + archive + SHA256SUMS pair for rollback
   node cli.js restore <backup.db.gz>  restore the shared store in-place from a validated .db.gz snapshot
   node cli.js recover [--confirm-no-other-windows] [--start-empty --i-understand-facts-may-be-lost]
@@ -114,10 +117,68 @@ async function main(): Promise<number> {
       console.log(`Exported rollback pair to ${dir}: ${pair.recordCount} records (${pair.storeFile}, ${pair.archiveFile}, ${pair.checksumFile}).`);
       return 0;
     }
-    const outFile = args[0];
-    if (!outFile || args.length !== 1) { console.error(USAGE); return 2; }
-    const exported = await exportV3Json(dbFile, outFile);
-    console.log(`Exported ${dbFile} to ${outFile}: ${exported.recordCount} records across ${exported.days} days, ${exported.sessions} sessions.`);
+    let outFile: string | undefined;
+    const months: string[] = [];
+    let from: string | undefined;
+    let to: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === '--month' || arg === '--from' || arg === '--to') {
+        const value = args[++i];
+        if (!value || value.startsWith('--')) { console.error(USAGE); return 2; }
+        if (arg === '--month') {
+          for (const part of value.split(',')) {
+            const trimmed = part.trim();
+            if (!isMonth(trimmed)) {
+              console.error(`ERROR: invalid --month value "${trimmed}" (expected YYYY-MM)`);
+              return 2;
+            }
+            months.push(trimmed);
+          }
+        } else if (arg === '--from') {
+          if (from !== undefined) { console.error(USAGE); return 2; }
+          if (!isDay(value)) {
+            console.error(`ERROR: invalid --from date "${value}" (expected YYYY-MM-DD)`);
+            return 2;
+          }
+          from = value;
+        } else {
+          if (to !== undefined) { console.error(USAGE); return 2; }
+          if (!isDay(value)) {
+            console.error(`ERROR: invalid --to date "${value}" (expected YYYY-MM-DD)`);
+            return 2;
+          }
+          to = value;
+        }
+      } else if (arg.startsWith('--') || outFile !== undefined) {
+        console.error(USAGE);
+        return 2;
+      } else {
+        outFile = arg;
+      }
+    }
+    if (!outFile) { console.error(USAGE); return 2; }
+    if (months.length > 0 && (from !== undefined || to !== undefined)) {
+      console.error('ERROR: cannot combine --month with --from/--to');
+      return 2;
+    }
+    if (from !== undefined && to !== undefined && from > to) {
+      console.error(`ERROR: --from date ${from} is after --to date ${to}`);
+      return 2;
+    }
+    const scope: ExportScope | undefined = months.length > 0
+      ? normalizeExportScope({ kind: 'month', months })
+      : (from !== undefined || to !== undefined)
+        ? normalizeExportScope({ kind: 'range', ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) })
+        : undefined;
+    const scopeSuffix = scope ? ` (${formatExportScope(scope)})` : '';
+    if (outFile.toLowerCase().endsWith('.db.gz') || outFile.toLowerCase().endsWith('.gz')) {
+      const exported = await exportPortableSnapshotTo(dbFile, outFile, { ...(scope ? { scope } : {}) });
+      console.log(`Exported ${dbFile} to ${outFile}${scopeSuffix}: ${exported.recordCount} records.`);
+      return 0;
+    }
+    const exported = await exportV3Json(dbFile, outFile, { ...(scope ? { scope } : {}) });
+    console.log(`Exported ${dbFile} to ${outFile}${scopeSuffix}: ${exported.recordCount} records across ${exported.days} days, ${exported.sessions} sessions.`);
     return 0;
   }
 
@@ -175,7 +236,8 @@ async function main(): Promise<number> {
         console.error(`ERROR: file not found: ${file}`);
         return 1;
       }
-      console.log(`Imported ${file} into ${dbFile}: ${res.added} new records added (total ${res.afterRecords} records across ${Object.keys(store.data.days).length} days, ${Object.keys(store.data.sessions ?? {}).length} sessions).`);
+      const scopeSuffix = res.exportScope ? ` (${formatExportScope(res.exportScope)})` : '';
+      console.log(`Imported ${file}${scopeSuffix} into ${dbFile}: ${res.added} new records added (total ${res.afterRecords} records across ${Object.keys(store.data.days).length} days, ${Object.keys(store.data.sessions ?? {}).length} sessions).`);
       return 0;
     } finally {
       store.close();

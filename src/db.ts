@@ -9,6 +9,7 @@ import { aggregate, canonicalRecords, canonicalSourceRecords, usageRecordProblem
 import type { CursorSyncState, ImportedDeviceRecord, StoreData } from './store';
 import type { UsageRecord } from './types';
 import { isDay, isLegacy, isObject, isTime } from './validation';
+import { isExportScope, normalizeExportScope, type ExportScope } from './exportScope';
 import { privateDirectory, syncDir } from './privateFiles';
 import type { FileState } from './collectors/lines';
 
@@ -35,7 +36,7 @@ function resolveAppVersion(): string {
     if (parent === dir) break;
     dir = parent;
   }
-  return '1.5.1';
+  return '1.5.2';
 }
 
 /** Encodes `major.minor.patch` as a 32-bit SQLite `PRAGMA user_version` integer (`major*1e6 + minor*1e3 + patch`). */
@@ -1063,6 +1064,7 @@ export interface StoreMeta {
   appVersion?: string;
   deviceId?: string;
   importedDevices?: Record<string, ImportedDeviceRecord>;
+  exportScope?: ExportScope;
   epoch: string;
   recordsRev: number;
   snapshotRev: number;
@@ -1134,6 +1136,8 @@ export function parseStoreMeta(metaMap: Map<string, string>): StoreMeta {
   const deviceId = isDeviceId(deviceRaw) ? deviceRaw : undefined;
   const importedRaw = parseMetaJson<unknown>(metaMap.get('imported_devices'));
   const importedDevices = parseImportedDevices(importedRaw);
+  const exportScopeRaw = parseMetaJson<unknown>(metaMap.get('export_scope'));
+  const exportScope = isExportScope(exportScopeRaw) ? normalizeExportScope(exportScopeRaw) : undefined;
   return {
     role: role === 'working' ? 'working' : 'working',
     ...(typeof appVersion === 'string' && appVersion ? { appVersion } : {}),
@@ -1153,6 +1157,7 @@ export function parseStoreMeta(metaMap: Map<string, string>): StoreMeta {
     ...(lastWriter ? { lastWriter } : {}),
     ...(deviceId ? { deviceId } : {}),
     ...(importedDevices ? { importedDevices } : {}),
+    ...(exportScope ? { exportScope } : {}),
   };
 }
 

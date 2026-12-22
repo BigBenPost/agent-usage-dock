@@ -5,6 +5,7 @@ import { CorruptDatabaseError, StorageUnavailableError } from './db';
 import { refreshUsageV4 } from './ingest';
 import { claudeHome, codexHome, cursorMonitorHome, dataPaths, dshHome, opencodeDbOverride, opencodeHome, sharedStoreFile } from './paths';
 import { exportPortableSnapshotTo, publishSnapshot } from './snapshot';
+import type { ExportScope } from './exportScope';
 import { SqliteUsageStore } from './sqliteStore';
 import { projectFiles, type RuntimeReply, type UsageSnapshot } from './usageRuntime';
 
@@ -83,7 +84,7 @@ async function ensureOpen(id: number): Promise<SqliteUsageStore> {
   return opened;
 }
 
-port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: boolean; forceCursorSync?: boolean; targetPath?: string; sourcePath?: string }) => {
+port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: boolean; forceCursorSync?: boolean; targetPath?: string; sourcePath?: string; scope?: ExportScope }) => {
   if (message.type === 'dispose') {
     cancellation.abort();
     for (const c of activeCancels.values()) c.abort();
@@ -116,7 +117,10 @@ port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: b
         heartbeat.unref?.();
         let exported;
         try {
-          exported = await exportPortableSnapshotTo(s.file, message.targetPath, { onProgress: emitProgress });
+          exported = await exportPortableSnapshotTo(s.file, message.targetPath, {
+            onProgress: emitProgress,
+            ...(message.scope ? { scope: message.scope } : {}),
+          });
         } finally {
           clearInterval(heartbeat);
         }
@@ -124,7 +128,12 @@ port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: b
           id: message.id,
           reply: {
             unchanged: true,
-            exportBackup: { path: exported.file, ...(s.meta.deviceId ? { deviceId: s.meta.deviceId } : {}), recordCount: exported.recordCount },
+            exportBackup: {
+              path: exported.file,
+              ...(s.meta.deviceId ? { deviceId: s.meta.deviceId } : {}),
+              recordCount: exported.recordCount,
+              ...(exported.scope ? { scope: exported.scope } : {}),
+            },
             recordCount: s.recordCount,
             recordsRev: s.meta.recordsRev,
           },
@@ -164,6 +173,7 @@ port.on('message', (message: { id: number; type: string; cfg: Config; rebuild: b
               afterRecords: imported.afterRecords,
               ...(imported.sourceDeviceId ? { sourceDeviceId: imported.sourceDeviceId } : {}),
               sameDevice: imported.sameDevice,
+              ...(imported.exportScope ? { exportScope: imported.exportScope } : {}),
             },
             recordCount: s.recordCount,
             recordsRev: s.meta.recordsRev,

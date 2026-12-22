@@ -13,7 +13,7 @@ A VS Code and Antigravity extension, with a CLI companion, for tracking local to
 
 <br>
 
-![agent-usage-dock](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.1/media/readme/hero-banner.png)
+![agent-usage-dock](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/readme/hero-banner.png)
 
 </div>
 
@@ -26,8 +26,8 @@ A VS Code and Antigravity extension, with a CLI companion, for tracking local to
 
 | Dark (Noir) | Light (Mist) |
 |:-:|:-:|
-| ![Dashboard dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.1/media/hero/dashboard-hero-dark.png) | ![Dashboard light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.1/media/hero/dashboard-hero-light.png) |
-| ![Models dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.1/media/hero/dashboard-models-dark.png) | ![Models light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.1/media/hero/dashboard-models-light.png) |
+| ![Dashboard dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-hero-dark.png) | ![Dashboard light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-hero-light.png) |
+| ![Models dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-models-dark.png) | ![Models light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-models-light.png) |
 
 </details>
 
@@ -77,13 +77,13 @@ Open the Command Palette (`agent-usage-dock:`):
 - **Open Dashboard** — View monthly/daily charts, model cards, sessions, and collection status.
 - **Set Monthly Budget** — Set `tokenBudgetLimit` (M tokens) or `budgetLimit` (USD); `0` disables indicators.
 - **Configure Rates** — Override per-million-token USD rates for models seen in the current view.
-- **Export CSV** — Save daily usage (`day,source,model,requests,input,cache_read,cache_write,cache_write_1h,output,estimated_usd,provider,tier,estimate_note`).
+- **Export CSV** — Save daily usage (`day,source,model,requests,input,cache_read,cache_write,cache_write_1h,output,estimated_usd,provider,tier,estimate_note`) for all data, one or more UTC months, or a UTC date range.
 - **Export Offline HTML** — Save a self-contained `.html` snapshot (`agent-usage-dock-YYYY-MM-DD.html`) for offline viewing in any JavaScript-capable browser (`file://`, no VS Code/Node/network required).
   - Includes all retained historical months, sessions, collection status, custom rates, budgets, `correctionFactor`, and session metadata/first-prompt summaries.
   - Static point-in-time snapshot (not encrypted): re-export after new usage; viewing on another device does not merge usage across machines; store privately. Some mobile file previewers disable JavaScript—open in a standard browser instead.
 - **Rebuild History** — Back up the ledger, rescan logs on disk, and merge with the durable archive.
 - **Sync Cursor Usage Now** — Force an immediate additive sync from `cursor-usage-monitor`'s `usage.json`, even when periodic sync is disabled or throttled.
-- **Export Backup** — Refresh, then write a validated portable `.db.gz` to a path you choose. The default filename is `agent-usage-dock-<deviceId>-YYYY-MM-DD.db.gz`, so exports from several computers on one external drive never collide. It leaves `backups/` and `snapshot_rev` untouched.
+- **Export Backup** — Refresh, pick a scope (all data, selected/latest UTC month, multiple UTC months, or a UTC date range), and write a validated portable `.db.gz` to a path you choose. Full backups default to `agent-usage-dock-<deviceId>-YYYY-MM-DD.db.gz`; scoped exports tag the filename with the chosen month(s) or date range (e.g., `agent-usage-dock-<deviceId>-2026-12.db.gz`), omit local file cursors, and can be merged on any machine via **Import Backup** while `cli.js restore` / `recover` refuse to overwrite a full store with a partial export. It leaves `backups/` and `snapshot_rev` untouched.
 - **Import Backup** — Pick a `.db.gz`, `.db`, JSON backup/ledger, or Cursor dashboard usage-export `.csv` and merge its records into the local store. Your own `device_id` and file cursors stay intact, and a toast reports newly added records (and the source device for `.db.gz` / `.db` backups). Raw WAL `usage.db` files without their `-wal` sidecar are refused; export a portable `.db.gz` instead.
 
 ### Configuration (`agyTokenTracker.*`)
@@ -119,7 +119,7 @@ node ~/.agent-usage-dock/cli.js flush [--source antigravity|dsh|claude|codex|ope
                                       [--home PATH] [--dsh-home PATH] [--claude-home PATH] [--codex-home PATH] \
                                       [--opencode-home PATH] [--cursor-monitor-home PATH]
 node ~/.agent-usage-dock/cli.js import <store-backup-or-cursor-csv>
-node ~/.agent-usage-dock/cli.js export <path-to-output.json>
+node ~/.agent-usage-dock/cli.js export <path-to-output.json|output.db.gz> [--month YYYY-MM[,...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
 node ~/.agent-usage-dock/cli.js export --rollback <staging-dir>
 node ~/.agent-usage-dock/cli.js restore <path-to-backup.db.gz>
 node ~/.agent-usage-dock/cli.js recover [--confirm-no-other-windows]
@@ -138,8 +138,8 @@ node "$env:USERPROFILE\.agent-usage-dock\cli.js" check --holders
 - `flush` streams logs directly into per-source SQLite WAL transactions (default `--source antigravity`), exits `1` on any unreadable line, incomplete collection, or lock timeout, and writes a verified post-flush `.db.gz` snapshot only when `problems.length === 0` and new facts were committed. `--source cursor` (or `--cursor-monitor-home` with `--source all`) forces one Cursor ledger sync regardless of `cursorSyncEnabled`.
 - `import` merges a v1–v3 JSON ledger, a `cursor-usage-monitor` `usage.json`, a Cursor dashboard usage-export CSV, or a portable `.db.gz` / `.db` snapshot into the shared store (raw WAL-mode `usage.db` files without `-wal` are rejected; copy a `backups/usage-*.db.gz` snapshot or `cli.js export` output for cross-machine transfer).
   - Cursor's dashboard usage-export CSV can be imported directly with `cli.js import <file.csv>`; Cursor's charged cost is not imported (tokens are priced from the dock's own tables), and rows with no token data count as requests only.
-- `export` reads a consistent read-only snapshot to v3 JSON; `export --rollback <dir>` writes a consistent `usage-v3.json` + `archive/history-ledger-v3.json` + `SHA256SUMS.txt` pair for rolling back to `v1.4.1`.
-- `restore` validates a `.db.gz` snapshot, takes a `pre-restore` backup, and replaces store contents in place inside one transaction.
+- `export` reads a consistent read-only snapshot to v3 JSON (`.json`) or a portable SQLite snapshot (`.db.gz`), optionally filtered by `--month YYYY-MM` (repeatable or comma-separated) or `--from`/`--to` (`YYYY-MM-DD`, UTC); `export --rollback <dir>` writes a consistent `usage-v3.json` + `archive/history-ledger-v3.json` + `SHA256SUMS.txt` pair for rolling back to `v1.4.1`.
+- `restore` validates a full `.db.gz` snapshot (refusing partial month/date-range exports), takes a `pre-restore` backup, and replaces store contents in place inside one transaction.
 - `recover` is the sole command that quarantines a physically damaged database (`.db`, `-wal`, `-shm`) and rebuilds from the newest validated backup (requires sole ownership).
 - `check` reports the runtime SQLite WAL-reset gate verdict, store health (including `app_version` and `PRAGMA user_version`), open holders (`--holders`), and bytes occupied by retained legacy v3 files.
 - **Runtime prerequisite:** Write commands require **Node 22.22.3+** or **24.15.0+** (SQLite `3.51.3+`); older Node versions exit `1` with an actionable message (`check` and `export` remain read-only when `node:sqlite` exists). Exit codes: `0` success, `1` collection/store/lock/runtime failure, `2` invalid arguments.

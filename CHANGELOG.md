@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.2 — 2026-12-22
+
+- Support exporting by UTC month(s) or UTC date range across VS Code (**Export Backup**, **Export CSV**) and CLI (`cli.js export <file> [--month YYYY-MM[,...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD]`), with `cli.js export` automatically writing either a portable `.db.gz` snapshot or v3 JSON based on the output extension.
+- Tag partial `.db.gz` exports with `meta.export_scope` (no SQLite schema version bump; omits local `files` cursors while preserving `device_id`), keeping **Import Backup** and `cli.js import` one-click additive merges while `cli.js restore` and `cli.js recover` refuse to overwrite a full store with a partial export.
+
 ## 1.5.1 — 2026-12-21
 
 - Support importing Cursor dashboard usage-export CSV files via `cli.js import <file.csv>` and the VS Code **Import Backup** command, sharing the `cursor-usage-monitor` event ID scheme and `CursorMatcher` deduplication so overlapping imports never double-count; Cursor's charged `Cost` and user email are ignored and zero-token rows count as requests only.

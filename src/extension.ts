@@ -17,9 +17,19 @@ import { UsageRuntime, type UsageSnapshot } from './usageRuntime';
 import { activeSessionKeys } from './sessionActivity';
 import { buildSessionDetail, findSession } from './sessionDetail';
 import { findSessionLog, readSessionInfo } from './sessionInfo';
-import { pinnedMonth, summarize, Summary, toCsv } from './summary';
+import { monthLabel, pinnedMonth, summarize, Summary, toCsv } from './summary';
+import {
+  availableDaysFromDays,
+  availableMonthsFromDays,
+  exportScopeFileTag,
+  filterDaysByScope,
+  formatExportScope,
+  normalizeExportScope,
+  type ExportScope,
+} from './exportScope';
 import { isDisplayZone } from './timeZone';
-import { TOKEN_KEYS, type SessionRecord } from './types';
+import { TOKEN_KEYS, type DayRecord, type SessionRecord } from './types';
+import { isDay } from './validation';
 
 const RETRY = 'Retry';
 const OPEN_DATA_FOLDER = 'Open Data Folder';
@@ -373,14 +383,130 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (shown) UsagePanel.show(shown, cfg, sessionProvider, vscode.Uri.joinPath(context.extensionUri, 'media', 'gemini.svg'));
   };
 
+  const pickExportScope = async (
+    days: Record<string, DayRecord>,
+    kind: 'backup' | 'csv',
+  ): Promise<{ cancelled: true } | { cancelled: false; scope?: ExportScope }> => {
+    const months = availableMonthsFromDays(days);
+    if (months.length === 0) return { cancelled: false };
+    const title = kind === 'backup' ? 'Export Backup: Scope' : 'Export CSV: Scope';
+    const selected = viewMonth && months.includes(viewMonth) ? viewMonth : undefined;
+    const preferred = selected ?? months[0];
+
+    type ChoiceItem = vscode.QuickPickItem & { action: 'all' | 'single' | 'months' | 'range'; month?: string };
+    const choices: ChoiceItem[] = [
+      {
+        label: kind === 'backup' ? 'All data (full backup)' : 'All data',
+        description: kind === 'backup' ? 'All recorded months; can be used with restore' : 'All recorded months',
+        action: 'all',
+      },
+      {
+        label: selected ? `Selected month (${preferred})` : `Latest month (${preferred})`,
+        description: `${monthLabel(preferred)} (UTC)`,
+        action: 'single',
+        month: preferred,
+      },
+    ];
+    if (months.length > 1) {
+      choices.push({
+        label: 'Choose months…',
+        description: `Pick one or more of ${months.length} recorded months (UTC)`,
+        action: 'months',
+      });
+    }
+    choices.push({
+      label: 'Date range (UTC)…',
+      description: 'Specify start and/or end date (YYYY-MM-DD)',
+      action: 'range',
+    });
+
+    const picked = await vscode.window.showQuickPick(choices, { title, placeHolder: 'Choose what to export' });
+    if (!picked) return { cancelled: true };
+    if (picked.action === 'all') return { cancelled: false };
+    if (picked.action === 'single' && picked.month) {
+      return { cancelled: false, scope: normalizeExportScope({ kind: 'month', months: [picked.month] }) };
+    }
+    if (picked.action === 'months') {
+      const monthItems = months.map(m => ({ label: m, description: `${monthLabel(m)} (UTC)`, picked: m === preferred }));
+      const selectedMonths = await vscode.window.showQuickPick(monthItems, {
+        title: `${title} — Choose Months (UTC)`,
+        placeHolder: 'Select one or more UTC months',
+        canPickMany: true,
+      });
+      const chosen = selectedMonths === undefined ? [] : Array.isArray(selectedMonths) ? selectedMonths : [selectedMonths];
+      if (chosen.length === 0) return { cancelled: true };
+      return { cancelled: false, scope: normalizeExportScope({ kind: 'month', months: chosen.map(item => item.label) }) };
+    }
+
+    const recordedDays = availableDaysFromDays(days);
+    const monthDays = recordedDays.filter(day => day.startsWith(`${preferred}-`));
+    const defaultFrom = monthDays[0] ?? recordedDays[0] ?? '';
+    const defaultTo = monthDays[monthDays.length - 1] ?? recordedDays[recordedDays.length - 1] ?? '';
+
+    const rawFrom = await vscode.window.showInputBox({
+      title: `${title} — Start Date (UTC, 1/2)`,
+      prompt: 'Start date in YYYY-MM-DD (UTC), or leave blank for no start bound.',
+      value: defaultFrom,
+      validateInput: (value) => {
+        const trimmed = value.trim();
+        return !trimmed || isDay(trimmed) ? undefined : 'Enter a valid UTC date as YYYY-MM-DD, or leave blank.';
+      },
+    });
+    if (rawFrom === undefined) return { cancelled: true };
+    const from = rawFrom.trim() || undefined;
+    if (from !== undefined && !isDay(from)) {
+      void vscode.window.showWarningMessage(`agent-usage-dock: invalid start date "${from}" (expected YYYY-MM-DD).`);
+      return { cancelled: true };
+    }
+
+    const rawTo = await vscode.window.showInputBox({
+      title: `${title} — End Date (UTC, 2/2)`,
+      prompt: 'End date in YYYY-MM-DD (UTC), or leave blank for no end bound.',
+      value: defaultTo,
+      validateInput: (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return from ? undefined : 'Enter at least a start date or an end date.';
+        if (!isDay(trimmed)) return 'Enter a valid UTC date as YYYY-MM-DD, or leave blank.';
+        if (from && trimmed < from) return `End date must be on or after ${from}.`;
+        return undefined;
+      },
+    });
+    if (rawTo === undefined) return { cancelled: true };
+    const to = rawTo.trim() || undefined;
+    if (!from && !to) {
+      void vscode.window.showWarningMessage('agent-usage-dock: enter at least a start date or an end date.');
+      return { cancelled: true };
+    }
+    if (to !== undefined && !isDay(to)) {
+      void vscode.window.showWarningMessage(`agent-usage-dock: invalid end date "${to}" (expected YYYY-MM-DD).`);
+      return { cancelled: true };
+    }
+    if (from && to && from > to) {
+      void vscode.window.showWarningMessage(`agent-usage-dock: start date ${from} is after end date ${to}.`);
+      return { cancelled: true };
+    }
+
+    const scope = normalizeExportScope({ kind: 'range', ...(from ? { from } : {}), ...(to ? { to } : {}) });
+    if (Object.keys(filterDaysByScope(days, scope)).length === 0) {
+      void vscode.window.showInformationMessage(`agent-usage-dock: no usage recorded for ${formatExportScope(scope)}.`);
+      return { cancelled: true };
+    }
+    return { cancelled: false, scope };
+  };
+
   const exportCsv = async () => {
     const current = store;
     if (!current) return;
+    const picked = await pickExportScope(current.data.days, 'csv');
+    if (picked.cancelled) return;
+    const fileName = picked.scope
+      ? `agent-usage-dock-${exportScopeFileTag(picked.scope)}.csv`
+      : 'agent-usage-dock.csv';
     const uri = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(path.join(os.homedir(), 'agent-usage-dock.csv')),
+      defaultUri: vscode.Uri.file(path.join(os.homedir(), fileName)),
       filters: { CSV: ['csv'] },
     });
-    if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from('\uFEFF' + toCsv(current.data.days, pricing), 'utf8'));
+    if (uri) await vscode.workspace.fs.writeFile(uri, Buffer.from('\uFEFF' + toCsv(filterDaysByScope(current.data.days, picked.scope), pricing), 'utf8'));
   };
 
   const exportOfflineHtml = async () => {
@@ -455,11 +581,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await refreshNow();
     const current = store;
     if (!current) return;
+    const picked = await pickExportScope(current.data.days, 'backup');
+    if (picked.cancelled) return;
+    const scope = picked.scope;
     const d = new Date();
     const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const deviceId = current.data.deviceId ?? 'device';
+    const suffix = scope ? exportScopeFileTag(scope) : today;
     const uri = await vscode.window.showSaveDialog({
-      defaultUri: vscode.Uri.file(path.join(os.homedir(), `agent-usage-dock-${deviceId}-${today}.db.gz`)),
+      defaultUri: vscode.Uri.file(path.join(os.homedir(), `agent-usage-dock-${deviceId}-${suffix}.db.gz`)),
       filters: { 'Portable backup (*.db.gz)': ['gz'] },
       saveLabel: 'Export Backup',
     });
@@ -472,14 +602,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const reply = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'agent-usage-dock: Exporting Backup' },
         async (progress) => {
-          progress.report({ message: 'Writing a validated snapshot…' });
-          return runtime.exportBackup(uri.fsPath);
+          progress.report({ message: scope ? `Writing a validated backup (${formatExportScope(scope)})…` : 'Writing a validated snapshot…' });
+          return runtime.exportBackup(uri.fsPath, scope);
         },
       );
       const done = reply.exportBackup;
       const id = done?.deviceId ?? deviceId;
-      log.appendLine(`${stamp()} export backup: ${uri.fsPath} (device ${id}, ${done?.recordCount ?? 0} records)`);
-      void vscode.window.showInformationMessage(`agent-usage-dock: Exported ${done?.recordCount ?? 0} records to ${uri.fsPath} from device ${id}.`);
+      const scopeTag = done?.scope ? ` (${formatExportScope(done.scope)})` : '';
+      log.appendLine(`${stamp()} export backup: ${uri.fsPath} (device ${id}, ${done?.recordCount ?? 0} records${done?.scope ? `, scope ${formatExportScope(done.scope)}` : ''})`);
+      void vscode.window.showInformationMessage(`agent-usage-dock: Exported ${done?.recordCount ?? 0} records${scopeTag} to ${uri.fsPath} from device ${id}.`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.appendLine(`${stamp()} export backup failed: ${err instanceof Error ? err.stack : msg}`);
@@ -515,12 +646,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         const imported = reply.importBackup;
         if (!imported) return;
         const from = imported.sourceDeviceId ?? 'unknown device';
+        const scopeTag = imported.exportScope ? ` (${formatExportScope(imported.exportScope)})` : '';
         if (imported.added > 0) {
-          void vscode.window.showInformationMessage(`agent-usage-dock: Imported ${imported.added} new records from ${from} (${imported.afterRecords} total).`);
+          void vscode.window.showInformationMessage(`agent-usage-dock: Imported ${imported.added} new records${scopeTag} from ${from} (${imported.afterRecords} total).`);
         } else if (imported.sameDevice) {
-          void vscode.window.showInformationMessage(`agent-usage-dock: Already up to date — this backup is from this device (${from}).`);
+          void vscode.window.showInformationMessage(`agent-usage-dock: Already up to date — this backup${scopeTag} is from this device (${from}).`);
         } else {
-          void vscode.window.showInformationMessage(`agent-usage-dock: Already up to date — 0 new records from ${from} (${imported.afterRecords} total).`);
+          void vscode.window.showInformationMessage(`agent-usage-dock: Already up to date — 0 new records${scopeTag} from ${from} (${imported.afterRecords} total).`);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
