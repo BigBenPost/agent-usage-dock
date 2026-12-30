@@ -468,6 +468,7 @@ export async function refreshUsageV4(
       let status: 'disabled' | 'not-found' | 'ok' | 'incomplete' = 'ok';
       let root = '';
       let antigravityMeta: { sessions: Map<string, AntigravityMeta>; updatedAt: number } | undefined;
+      const antigravityForks = new Map<string, number>();
       let cursorPlan: Awaited<ReturnType<typeof prepareCursorSync>> | undefined;
 
       const reportScanProgress = (): void => {
@@ -569,6 +570,10 @@ export async function refreshUsageV4(
                       ...options,
                       identityFiles,
                       onMetadata: (sessions, updatedAt) => { antigravityMeta = { sessions, updatedAt }; },
+                      onForkCutoff: (sid, through) => {
+                        const prev = antigravityForks.get(sid);
+                        if (prev === undefined || through > prev) antigravityForks.set(sid, through);
+                      },
                       onChunkComplete: () => sink.maybeSpill(),
                       onUnitComplete: async () => { await sink.maybeSpill(); reportScanProgress(); },
                     },
@@ -668,7 +673,7 @@ export async function refreshUsageV4(
         })();
 
         // S10: Short-circuit no-op sources — open NO write transaction at all!
-        if (!rebuild && !sink.hasPendingData && !cursorDelta && !healthChanged && !hasCursorSyncWork && !metaCarriersNeedWrite) {
+        if (!rebuild && !sink.hasPendingData && !cursorDelta && !healthChanged && !hasCursorSyncWork && !metaCarriersNeedWrite && antigravityForks.size === 0) {
           sourceStatuses.push({ source, status });
           allProblems.push(...problems);
           totalFiles += changedFiles;
@@ -683,6 +688,27 @@ export async function refreshUsageV4(
           let srcDataWritten = sink.hasSpilled || srcAccountingChanged || sink.didAnyRowChange;
           const srcResidentPatches = new Map<string, UsageRecord>();
           const srcResidentDeletes: string[] = [];
+
+          // Prune steps inherited from a parent conversation before applying metadata carriers.
+          if (source === 'antigravity' && antigravityForks.size > 0) {
+            const rangeStmt = db.prepare('SELECT id FROM records WHERE id >= ? AND id < ?');
+            for (const [sid, through] of antigravityForks) {
+              const prefix = `antigravity:${sid}:`;
+              const upper = `antigravity:${sid};`;
+              for (const row of rangeStmt.iterate(prefix, upper)) {
+                const id = String(row.id);
+                const suffix = id.slice(prefix.length);
+                if (!/^\d+$/.test(suffix)) continue;
+                const step = Number(suffix);
+                if (Number.isSafeInteger(step) && step <= through) {
+                  deleteRecordRow(db, id);
+                  srcAccountingChanged = true;
+                  srcDataWritten = true;
+                  if (trackFullResident && !sink.hasSpilled) srcResidentDeletes.push(id);
+                }
+              }
+            }
+          }
 
           // Antigravity metadata carriers: apply once over antigravity: rows with deterministic tie-break
           if (source === 'antigravity' && antigravityMeta) {

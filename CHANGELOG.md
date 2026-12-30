@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.3 — 2026-12-30
+
+- Skip inherited parent steps (`idx <= forkStep`) when scanning forked Antigravity conversation databases via `parent_references` (tolerating self-references and 64-bit `uint64(-1)` sentinel varints), and automatically prune previously ingested inherited duplicate steps on rescan/upgrade.
+- Expand Antigravity's protobuf `modelFromEnum()` table with verified Claude 5.5, Gemini 4 Carbon/Hydrogen/Neon, and Gemini Helium enum IDs, bumping the Antigravity parser version to `4` so database-only steps resolve cleanly instead of falling back to `unknown-model`.
+- Add built-in reference pricing for `claude-sonnet-5-6` (`$2 / $0.1 / $2.5 / $4 (1h) / $10`), `claude-opus-5-6` (`$4 / $0.2 / $5 / $8 (1h) / $20`), and the `gemini-4-helium` alias (`$1.5 / $0.075 / $1.5 / $7.5`).
+- Exclude local AI agent harness directories (`.agents/**`, `.claude/**`, `.cursor/**`, `CLAUDE.md`) from `.vscodeignore` so VSIX packaging succeeds cleanly on Windows checkouts with directory symlinks/junctions.
+
 ## 1.5.2 — 2026-12-22
 
 - Support exporting by UTC month(s) or UTC date range across VS Code (**Export Backup**, **Export CSV**) and CLI (`cli.js export <file> [--month YYYY-MM[,...]] [--from YYYY-MM-DD] [--to YYYY-MM-DD]`); `cli.js export` automatically writes either a portable `.db.gz` snapshot or v3 JSON based on the output extension.

@@ -1,5 +1,9 @@
+.agents/**
+.claude/**
+.cursor/**
 .github/**
 AGENTS.md
+CLAUDE.md
 src/**
 test/**
 tools/**

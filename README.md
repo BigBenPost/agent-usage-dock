@@ -13,7 +13,7 @@ Track local token usage, estimated costs, and shared monthly budgets across your
 
 <br>
 
-![agent-usage-dock](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/readme/hero-banner.png)
+![agent-usage-dock](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.3/media/readme/hero-banner.png)
 
 </div>
 
@@ -26,8 +26,8 @@ Track local token usage, estimated costs, and shared monthly budgets across your
 
 | Dark (Noir) | Light (Mist) |
 |:-:|:-:|
-| ![Dashboard dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-hero-dark.png) | ![Dashboard light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-hero-light.png) |
-| ![Models dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-models-dark.png) | ![Models light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.2/media/hero/dashboard-models-light.png) |
+| ![Dashboard dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.3/media/hero/dashboard-hero-dark.png) | ![Dashboard light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.3/media/hero/dashboard-hero-light.png) |
+| ![Models dark](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.3/media/hero/dashboard-models-dark.png) | ![Models light](https://raw.githubusercontent.com/BigBenPost/agent-usage-dock/v1.5.3/media/hero/dashboard-models-light.png) |
 
 </details>
 

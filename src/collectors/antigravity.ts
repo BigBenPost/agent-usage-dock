@@ -15,7 +15,7 @@ export interface AntigravityMeta {
   lastModifiedMs: number;
 }
 
-const PARSER_VERSION = 3;
+const PARSER_VERSION = 4;
 const FULL_PASS_MS = 10 * 60_000;
 const FULL_PASS_JITTER = 0.2;
 
@@ -93,20 +93,122 @@ export function normalizeAntigravityModel(raw: string): string {
  */
 export function modelFromEnum(id: number): string {
   switch (id) {
-    case 1035:
-      return 'claude-sonnet-4.6';
     case 1026:
       return 'claude-opus-4.6';
+    case 1035:
+      return 'claude-sonnet-4.6';
     case 1318:
     case 1319:
       return 'gemini-3.8-flash';
+    case 1400:
+      return 'claude-opus-5-5-low';
+    case 1401:
+      return 'claude-opus-5-5-medium';
+    case 1402:
+      return 'claude-opus-5-5-high';
+    case 1403:
+      return 'claude-sonnet-5-5-low';
+    case 1404:
+      return 'claude-sonnet-5-5-medium';
+    case 1437:
+      return 'gemini-4-carbon-medium';
+    case 1438:
+      return 'gemini-4-carbon-low';
     case 1525:
       return 'gemini-4-hydrogen';
     case 1526:
       return 'gemini-4-hydrogen-medium';
+    case 1528:
+      return 'gemini-4-hydrogen-xhigh';
+    case 1530:
+      return 'gemini-4-hydrogen-tiered-high';
+    case 1532:
+      return 'gemini-4-neon-high';
+    case 1533:
+      return 'gemini-4-neon-medium';
+    case 1534:
+      return 'gemini-4-neon-low';
+    case 1535:
+      return 'gemini-4-neon-xhigh';
+    case 1556:
+      return 'gemini-helium-high';
+    case 1557:
+      return 'gemini-helium-medium';
+    case 1558:
+      return 'gemini-helium-low';
+    case 1559:
+      return 'gemini-helium-xhigh';
     default:
       return 'unknown-model';
   }
+}
+
+/**
+ * Decodes a `parent_references.data` protobuf payload, tolerating 64-bit sentinel varints
+ * such as uint64(-1) that Antigravity writes when a reference carries no fork step index.
+ */
+export function parseParentReference(buf: Uint8Array): { parentConversationId?: string; forkStep?: number } {
+  let pos = 0;
+  let parentConversationId: string | undefined;
+  let forkStep: number | undefined;
+  const varintBig = (): bigint | undefined => {
+    let n = 0n;
+    let shift = 0n;
+    for (let i = 0; i < 10; i++) {
+      if (pos >= buf.length) return undefined;
+      const byte = buf[pos++];
+      n |= BigInt(byte & 127) << shift;
+      if (!(byte & 128)) return n;
+      shift += 7n;
+    }
+    return undefined;
+  };
+  while (pos < buf.length) {
+    const key = varintBig();
+    if (key === undefined) return {};
+    const fieldNum = Number(key >> 3n);
+    const wire = Number(key & 7n);
+    if (fieldNum < 1) return {};
+    if (wire === 0) {
+      const value = varintBig();
+      if (value === undefined) return {};
+      if (fieldNum === 2 && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+        forkStep = Number(value);
+      }
+    } else if (wire === 2) {
+      const length = varintBig();
+      if (length === undefined || length > BigInt(buf.length - pos)) return {};
+      const len = Number(length);
+      const slice = buf.subarray(pos, pos + len);
+      pos += len;
+      if (fieldNum === 6) {
+        const decoded = Buffer.from(slice).toString('utf8').trim();
+        if (decoded) parentConversationId = decoded;
+      }
+    } else if (wire === 1 || wire === 5) {
+      pos += wire === 1 ? 8 : 4;
+      if (pos > buf.length) return {};
+    } else {
+      return {};
+    }
+  }
+  return { parentConversationId, forkStep };
+}
+
+async function readConversationForkCutoff(dbPath: string, cid: string, session: SqliteSession): Promise<number> {
+  const hasTable = await session.rows(dbPath, "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'parent_references'");
+  if (!hasTable.length) return -1;
+  const rows = await session.rows(dbPath, 'SELECT hex(data) AS data FROM parent_references');
+  let cutoff = -1;
+  for (const row of rows) {
+    const hex = typeof row.data === 'string' ? row.data : '';
+    if (!hex) continue;
+    const { parentConversationId, forkStep } = parseParentReference(Buffer.from(hex, 'hex'));
+    if (parentConversationId && parentConversationId !== cid && forkStep !== undefined && forkStep > cutoff) {
+      cutoff = forkStep;
+    }
+  }
+  return cutoff;
 }
 
 /**
@@ -337,6 +439,8 @@ export interface ConversationDbRead {
   skipped: { offset: number; reason: string }[];
   /** Highest step index that produced a record or was skipped, or `after` when there was none. */
   last: number;
+  /** Highest step index inherited from another parent conversation when this DB is a fork. */
+  inheritedThrough?: number;
 }
 
 /**
@@ -357,8 +461,9 @@ export async function readConversationDbRecords(
   const session = options.session ?? own!;
   try {
     const revision = await databaseRevision(dbPath);
-    let cursor = after;
-    let last = after;
+    const inheritedThrough = await readConversationForkCutoff(dbPath, cid, session);
+    let cursor = Math.max(after, inheritedThrough);
+    let last = cursor;
     for (;;) {
       const rows = await session.rows(dbPath, 'SELECT idx, hex(metadata) AS metadata FROM steps WHERE step_type = 15 AND idx > ' + cursor + ' ORDER BY idx LIMIT 256');
       for (const r of rows) {
@@ -381,7 +486,7 @@ export async function readConversationDbRecords(
       }
       if (rows.length < 256) break;
     }
-    return { records, skipped, last };
+    return inheritedThrough >= 0 ? { records, skipped, last, inheritedThrough } : { records, skipped, last };
   } finally {
     await own?.close();
   }
@@ -401,6 +506,7 @@ export async function scanAntigravity(
   options: LineScanOptions & {
     identityFiles?: Record<string, FileState>;
     onMetadata?: (map: Map<string, AntigravityMeta>, updatedAt: number) => void;
+    onForkCutoff?: (session: string, inheritedThrough: number) => void;
     onUnitComplete?: () => Promise<void> | void;
   } = {},
 ): Promise<number> {
@@ -481,8 +587,9 @@ export async function scanAntigravity(
         const declaredSkipped = Number.isSafeInteger(state?.skipped?.count) ? state.skipped!.count! : 0;
         const full = options.strict || !sameIdent || !state?.fingerprint?.endsWith(`:${PARSER_VERSION}`) || !state.lastFullScan || Date.now() - state.lastFullScan > interval || declaredSkipped > MAX_SKIPPED_SAMPLES;
         const windowStart = full ? -1 : Math.max(-1, (state.dbCursor ?? 0) - 256);
-        const { records, skipped, last } = await readConversationDbRecords(dbFile, metaMap, windowStart, { session, strict: options.strict, conversationId: cid });
+        const { records, skipped, last, inheritedThrough } = await readConversationDbRecords(dbFile, metaMap, windowStart, { session, strict: options.strict, conversationId: cid });
         if (options.strict && (await databaseRevision(dbFile)).key !== revision.key) throw new Error('Conversation database changed during flush');
+        if (inheritedThrough !== undefined) options.onForkCutoff?.(cid, inheritedThrough);
         for (const rec of records) emit(rec);
         const earlier = full ? [] : skippedSamples(state.skipped);
         const kept = earlier.filter(sample => sample.offset <= windowStart);

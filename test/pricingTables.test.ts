@@ -46,11 +46,11 @@ test('the Antigravity table holds no Claude rows, and a Claude model has the sam
 test('no price changed except the Claude rows of the Antigravity table, which now follow the Anthropic table', () => {
   const rows = (entries: RateEntry[]) => entries.map(entry => `${keysOf(entry).join(',')}: ${[entry.input, entry.cacheRead, entry.cacheWrite, entry.cacheWrite1h ?? '-', entry.output].join('/')}`);
   assert.deepEqual(rows(ANTHROPIC_RATES), [
-    'claude-sonnet-5-5: 2/0.1/2.5/4/10',
+    'claude-sonnet-5-5,claude-sonnet-5-6: 2/0.1/2.5/4/10',
     'claude-fable-5-2,claude-mythos-5-2: 8/0.2/10/16/40',
     'claude-fable-5-1,claude-mythos-5-1: 10/0.25/12.5/20/50',
     'claude-fable-5,claude-mythos-5: 10/1/12.5/20/50',
-    'claude-opus-5-5: 4/0.2/5/8/20',
+    'claude-opus-5-5,claude-opus-5-6: 4/0.2/5/8/20',
     'claude-opus-5: 5/0.5/6.25/10/25',
     'claude-opus-4,claude-opus-4-1,claude-3-opus: 15/1.5/18.75/30/75',
     'claude-opus-4-5,claude-opus-4-6,claude-opus-4-7,claude-opus-4-8: 5/0.5/6.25/10/25',
@@ -92,7 +92,7 @@ test('no price changed except the Claude rows of the Antigravity table, which no
     'gemini-2.5-pro: 1.25/0.125/1.25/-/10',
     'gemini-3-pro,gemini-3-pro-preview,gemini-3.1-pro,gemini-3.1-pro-preview: 2/0.2/2/-/12',
     'gemini-3.5-flash: 1.5/0.15/1.5/-/9',
-    'gemini-helium: 1.5/0.075/1.5/-/7.5',
+    'gemini-4-helium,gemini-helium: 1.5/0.075/1.5/-/7.5',
     'gemini-4-hydrogen,gemini-hydrogen,gemini-4-hydrogen-tiered-high: 1.5/0.075/1.5/-/7.5',
     'gemini-4-neon,gemini-neon: 3/0.15/3/-/15',
     'gemini-4-argon,gemini-argon: 2/0.1/2/-/10',
@@ -141,6 +141,13 @@ const SPELLINGS: [string, number[]][] = [
   ['claude-3-haiku-20240307', [0.25, 0.025, 0.3125, 0.5, 1.25]],
   ['claude-opus-4-5-20251101', [5, 0.5, 6.25, 10, 25]],
   ['claude-sonnet-5-5-20261001', [2, 0.1, 2.5, 4, 10]],
+  ['claude-sonnet-5-6', [2, 0.1, 2.5, 4, 10]],
+  ['claude-sonnet-5.6', [2, 0.1, 2.5, 4, 10]],
+  ['claude-sonnet-5-6-20261228', [2, 0.1, 2.5, 4, 10]],
+  ['claude-5.6-sonnet-high-thinking', [2, 0.1, 2.5, 4, 10]],
+  ['claude-opus-5-6', [4, 0.2, 5, 8, 20]],
+  ['claude-opus-5.6', [4, 0.2, 5, 8, 20]],
+  ['claude-5.6-opus-max-thinking', [4, 0.2, 5, 8, 20]],
 ];
 
 test('a model is priced under every spelling a provider or API gives it', () => {
@@ -156,7 +163,7 @@ test('a model is priced under every spelling a provider or API gives it', () => 
   assert.deepEqual(rateOf('models/gemini-2.5-pro', 'antigravity'), [1.25, 0.125, 1.25, 1.25, 10]);
   assert.deepEqual(rateOf('models/gemini-2.0-flash-lite', 'antigravity'), [0.075, 0.01875, 0.075, 0.075, 0.3]);
   assert.deepEqual(rateOf('o3', 'antigravity'), [2, 0.5, 2, 2, 8]);
-  for (const spelling of ['gemini-helium', 'gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-minimal', 'models/gemini-helium']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
+  for (const spelling of ['gemini-helium', 'gemini-4-helium', 'gemini-4-helium-high', 'gemini-helium-medium', 'gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-minimal', 'models/gemini-helium']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
   for (const spelling of ['gemini-4-hydrogen', 'gemini-hydrogen', 'gemini-hydrogen-high', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-tiered-high', 'GEMINI-4-HYDROGEN-TIERED-HIGH', 'models/gemini-4-hydrogen']) assert.deepEqual(rateOf(spelling, 'antigravity'), [1.5, 0.075, 1.5, 1.5, 7.5], spelling);
   for (const spelling of ['gemini-4-neon', 'gemini-neon', 'gemini-neon-medium', 'gemini-4-neon-xhigh', 'models/gemini-4-neon']) assert.deepEqual(rateOf(spelling, 'antigravity'), [3, 0.15, 3, 3, 15], spelling);
   for (const spelling of ['gemini-4-argon', 'gemini-argon', 'gemini-4-argon-minimal']) assert.deepEqual(rateOf(spelling, 'antigravity'), [2, 0.1, 2, 2, 10], spelling);

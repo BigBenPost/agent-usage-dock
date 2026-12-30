@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { fullPassInterval, loadConversationMetadata, scanAntigravity } from '../src/collectors/antigravity';
+import { fullPassInterval, loadConversationMetadata, parseParentReference, scanAntigravity } from '../src/collectors/antigravity';
 import { FileState } from '../src/collectors/lines';
 import { SqliteSession } from '../src/collectors/sqlite';
 import { loadNodeSqlite } from '../src/db';
+import { refreshUsageV4 } from '../src/ingest';
+import { insertRecordRow, SqliteUsageStore } from '../src/sqliteStore';
 import { UsageRecord } from '../src/types';
 import { temporaryDirectory } from './temp';
 import { UsageStore } from '../src/store';
@@ -316,4 +318,87 @@ test('C6: a windowStart below zero recounts exactly instead of trusting older sa
   await scan(files);
   assert.equal(files[db].skipped?.count, 2);
   assert.deepEqual(files[db].skipped?.samples.map(s => s.offset), [5, 101]);
+});
+
+const stringField = (num: number, text: string) => message(num, [...Buffer.from(text, 'utf8')]);
+const parentRefBytes = (parentCid: string, forkStep?: number | bigint) => {
+  const stepPart = forkStep === undefined
+    ? []
+    : typeof forkStep === 'bigint'
+      ? field(2, 0, (() => {
+          const out: number[] = [];
+          let v = forkStep;
+          while (v >= 128n) { out.push(Number((v & 127n) | 128n)); v >>= 7n; }
+          out.push(Number(v));
+          return out;
+        })())
+      : counter(2, forkStep);
+  return Buffer.from([...stringField(1, 'traj-parent'), ...stepPart, ...counter(3, 4), ...counter(5, 2), ...stringField(6, parentCid)]);
+};
+
+test('forked Antigravity DBs skip inherited parent steps and tolerate self-references and uint64(-1) sentinels', async () => {
+  const sentinelRef = parentRefBytes('conv-self-sentinel', 0xffffffffffffffffn);
+  assert.deepEqual(parseParentReference(sentinelRef), { parentConversationId: 'conv-self-sentinel', forkStep: undefined });
+
+  const { root, conversations, scan } = await layout();
+  const parentRefsTable = 'CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB)';
+
+  // Forked child: inherits steps 0..3 from conv-parent, adds steps 4..5.
+  writeDb(
+    path.join(conversations, 'conv-fork.db'),
+    TABLE,
+    parentRefsTable,
+    `INSERT INTO parent_references VALUES (0, ${hex(parentRefBytes('conv-parent', 3))})`,
+    ...steps(1, 5),
+  );
+  // Self-referencing DB with a step index: must keep all steps.
+  writeDb(
+    path.join(conversations, 'conv-self.db'),
+    TABLE,
+    parentRefsTable,
+    `INSERT INTO parent_references VALUES (0, ${hex(parentRefBytes('conv-self', 2))})`,
+    ...steps(1, 3),
+  );
+  // Self-referencing DB with a 10-byte uint64(-1) sentinel: must not fail and must keep all steps.
+  writeDb(
+    path.join(conversations, 'conv-self-sentinel.db'),
+    TABLE,
+    parentRefsTable,
+    `INSERT INTO parent_references VALUES (0, ${hex(sentinelRef)})`,
+    ...steps(1, 2),
+  );
+
+  const files: Record<string, FileState> = {};
+  const { records, problems } = await scan(files);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(records.filter(r => r.session === 'conv-fork').map(r => r.id), ['antigravity:conv-fork:4', 'antigravity:conv-fork:5']);
+  assert.deepEqual(records.filter(r => r.session === 'conv-self').map(r => r.id), ['antigravity:conv-self:1', 'antigravity:conv-self:2', 'antigravity:conv-self:3']);
+  assert.deepEqual(records.filter(r => r.session === 'conv-self-sentinel').map(r => r.id), ['antigravity:conv-self-sentinel:1', 'antigravity:conv-self-sentinel:2']);
+
+  // Existing SQLite store rows from an earlier parser version are pruned when the forked DB is rescanned.
+  const storePath = path.join(root, 'store', 'usage.db');
+  const store = await SqliteUsageStore.open(storePath);
+  try {
+    const stale: UsageRecord = {
+      id: 'antigravity:conv-fork:2',
+      source: 'antigravity',
+      day: '2026-11-16',
+      model: 'unknown-model',
+      session: 'conv-fork',
+      ts: Date.parse('2026-11-16T10:00:00Z'),
+      tokens: { input: 100, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, output: 20 },
+      evidence: { kind: 'database', revision: 1, parserVersion: 3, rawModel: 'enum:1532' },
+    };
+    const parentRec: UsageRecord = { ...stale, id: 'antigravity:conv-parent:2', session: 'conv-parent', model: 'gemini-4-neon-high' };
+    insertRecordRow(store.handle.db, stale);
+    insertRecordRow(store.handle.db, parentRec);
+    await refreshUsageV4(store.handle, root, false, { source: 'antigravity' });
+    const ids = store.handle.db.prepare('SELECT id FROM records ORDER BY id').all().map(r => String(r.id));
+    assert.ok(!ids.includes('antigravity:conv-fork:2'), 'inherited fork step should be pruned');
+    assert.ok(ids.includes('antigravity:conv-parent:2'), 'parent step must stay');
+    assert.ok(ids.includes('antigravity:conv-fork:4'), 'post-fork step must be kept');
+    assert.ok(ids.includes('antigravity:conv-fork:5'), 'post-fork step must be kept');
+  } finally {
+    store.close();
+  }
 });

@@ -18,16 +18,22 @@ interface Collection {
   problems: string[];
   changedFiles: number;
   metadata?: { sessions: Map<string, AntigravityMeta>; updatedAt: number };
+  forks?: Map<string, number>;
 }
 
 async function collectAntigravity(files: Record<string, FileState>, brain: string, db: string, conversations?: string, options?: LineScanOptions & { identityFiles?: Record<string, FileState> }): Promise<Collection> {
   const records: UsageRecord[] = [], problems: string[] = [];
+  const forks = new Map<string, number>();
   let metadata: Collection['metadata'];
   let changedFiles = 0;
   try { changedFiles = await scanAntigravity(brain, db, files, rec => records.push(rec), problems, conversations,
-    { ...options, onMetadata: (sessions, updatedAt) => { metadata = { sessions, updatedAt }; } }); }
+    {
+      ...options,
+      onMetadata: (sessions, updatedAt) => { metadata = { sessions, updatedAt }; },
+      onForkCutoff: (sid, through) => { const prev = forks.get(sid); if (prev === undefined || through > prev) forks.set(sid, through); },
+    }); }
   catch (err) { if (options?.signal?.aborted) throw err; problems.push(err instanceof Error ? err.message : String(err)); }
-  return { records, problems, changedFiles, metadata };
+  return { records, problems, changedFiles, metadata, forks: forks.size ? forks : undefined };
 }
 
 async function collectOpenCode(home: string, files: Record<string, FileState>, options: LineScanOptions): Promise<Collection> {
@@ -176,6 +182,22 @@ export async function refreshUsage(store: UsageStore, file: string, configured?:
     if (rebuild) store.rebuild();
     // Apply metadata to freshly merged history, including unchanged or deleted logs and
     // records another writer added while this scan ran. Counter provenance stays intact.
+    const antigravityForks = results.find(r => r.source === 'antigravity')?.forks;
+    let prunedForks = 0;
+    if (antigravityForks?.size) {
+      const toDelete: string[] = [];
+      for (const [sid, through] of antigravityForks) {
+        const prefix = `antigravity:${sid}:`;
+        for (const id of Object.keys(store.data.records)) {
+          if (!id.startsWith(prefix)) continue;
+          const suffix = id.slice(prefix.length);
+          if (!/^\d+$/.test(suffix)) continue;
+          const step = Number(suffix);
+          if (Number.isSafeInteger(step) && step <= through) toDelete.push(id);
+        }
+      }
+      prunedForks = store.deleteRecords(toDelete);
+    }
     const metadata = results.find(r => r.source === 'antigravity')?.metadata;
     if (metadata) {
       // One carrier per session is enough: aggregate() applies its metadata to the
@@ -196,7 +218,7 @@ export async function refreshUsage(store: UsageStore, file: string, configured?:
     const incoming = cursorPlan?.didSync && cursorPlan.parsed
       ? [...result.records, ...buildCursorIncomingRecords(cursorPlan.parsed, store.data.records)]
       : result.records;
-    const changed = store.addRecords(incoming);
+    const changed = store.addRecords(incoming) + prunedForks;
     reportRejected(store, results);
     const cursorResult = cursorPlan ? results.find(r => r.source === 'cursor') : undefined;
     if (cursorPlan && cursorResult) {

@@ -46,11 +46,11 @@ const USER_OVERRIDE = 'User override';
 
 /** One Anthropic table for every source that reports Claude models, so a model never has two prices. */
 export const ANTHROPIC_RATES: RateEntry[] = [
-  { match: 'claude-sonnet-5-5', input: 2, cacheRead: 0.1, cacheWrite: 2.5, cacheWrite1h: 4, output: 10, note: ANTHROPIC },
+  { match: ['claude-sonnet-5-5', 'claude-sonnet-5-6'], input: 2, cacheRead: 0.1, cacheWrite: 2.5, cacheWrite1h: 4, output: 10, note: ANTHROPIC },
   { match: ['claude-fable-5-2', 'claude-mythos-5-2'], input: 8, cacheRead: 0.2, cacheWrite: 10, cacheWrite1h: 16, output: 40, note: ANTHROPIC },
   { match: ['claude-fable-5-1', 'claude-mythos-5-1'], input: 10, cacheRead: 0.25, cacheWrite: 12.5, cacheWrite1h: 20, output: 50, note: ANTHROPIC },
   { match: ['claude-fable-5', 'claude-mythos-5'], input: 10, cacheRead: 1, cacheWrite: 12.5, cacheWrite1h: 20, output: 50, note: ANTHROPIC },
-  { match: 'claude-opus-5-5', input: 4, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8, output: 20, note: ANTHROPIC },
+  { match: ['claude-opus-5-5', 'claude-opus-5-6'], input: 4, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8, output: 20, note: ANTHROPIC },
   { match: 'claude-opus-5', input: 5, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10, output: 25, note: ANTHROPIC },
   { match: ['claude-opus-4', 'claude-opus-4-1', 'claude-3-opus'], input: 15, cacheRead: 1.5, cacheWrite: 18.75, cacheWrite1h: 30, output: 75, note: ANTHROPIC },
   { match: ['claude-opus-4-5', 'claude-opus-4-6', 'claude-opus-4-7', 'claude-opus-4-8'], input: 5, cacheRead: 0.5, cacheWrite: 6.25, cacheWrite1h: 10, output: 25, note: ANTHROPIC },
@@ -120,7 +120,7 @@ export const DEFAULT_RATES: RateEntry[] = [
   { match: 'gemini-2.5-pro', input: 1.25, cacheRead: 0.125, cacheWrite: 1.25, output: 10.0, note: GOOGLE },
   { match: ['gemini-3-pro', 'gemini-3-pro-preview', 'gemini-3.1-pro', 'gemini-3.1-pro-preview'], input: 2, cacheRead: 0.2, cacheWrite: 2, output: 12, note: GOOGLE },
   { match: 'gemini-3.5-flash', input: 1.5, cacheRead: 0.15, cacheWrite: 1.5, output: 9, note: CURSOR },
-  { match: 'gemini-helium', input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5, note: GOOGLE },
+  { match: ['gemini-4-helium', 'gemini-helium'], input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5, note: GOOGLE },
   { match: ['gemini-4-hydrogen', 'gemini-hydrogen', 'gemini-4-hydrogen-tiered-high'], input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5, note: GOOGLE },
   { match: ['gemini-4-neon', 'gemini-neon'], input: 3, cacheRead: 0.15, cacheWrite: 3, output: 15, note: GOOGLE },
   { match: ['gemini-4-argon', 'gemini-argon'], input: 2, cacheRead: 0.1, cacheWrite: 2, output: 10, note: CURSOR },

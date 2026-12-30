@@ -28,8 +28,30 @@ test('normalizeAntigravityModel normalizes Gemini models and sanitizes strings',
 });
 
 test('modelFromEnum maps Antigravity protobuf model ids', () => {
+  assert.equal(modelFromEnum(1026), 'claude-opus-4.6');
+  assert.equal(modelFromEnum(1035), 'claude-sonnet-4.6');
+  assert.equal(modelFromEnum(1318), 'gemini-3.8-flash');
+  assert.equal(modelFromEnum(1319), 'gemini-3.8-flash');
+  assert.equal(modelFromEnum(1400), 'claude-opus-5-5-low');
+  assert.equal(modelFromEnum(1401), 'claude-opus-5-5-medium');
+  assert.equal(modelFromEnum(1402), 'claude-opus-5-5-high');
+  assert.equal(modelFromEnum(1403), 'claude-sonnet-5-5-low');
+  assert.equal(modelFromEnum(1404), 'claude-sonnet-5-5-medium');
+  assert.equal(modelFromEnum(1437), 'gemini-4-carbon-medium');
+  assert.equal(modelFromEnum(1438), 'gemini-4-carbon-low');
   assert.equal(modelFromEnum(1525), 'gemini-4-hydrogen');
   assert.equal(modelFromEnum(1526), 'gemini-4-hydrogen-medium');
+  assert.equal(modelFromEnum(1528), 'gemini-4-hydrogen-xhigh');
+  assert.equal(modelFromEnum(1530), 'gemini-4-hydrogen-tiered-high');
+  assert.equal(modelFromEnum(1532), 'gemini-4-neon-high');
+  assert.equal(modelFromEnum(1533), 'gemini-4-neon-medium');
+  assert.equal(modelFromEnum(1534), 'gemini-4-neon-low');
+  assert.equal(modelFromEnum(1535), 'gemini-4-neon-xhigh');
+  assert.equal(modelFromEnum(1556), 'gemini-helium-high');
+  assert.equal(modelFromEnum(1557), 'gemini-helium-medium');
+  assert.equal(modelFromEnum(1558), 'gemini-helium-low');
+  assert.equal(modelFromEnum(1559), 'gemini-helium-xhigh');
+  assert.equal(modelFromEnum(9999), 'unknown-model');
 });
 
 test('parseAntigravityLine correctly parses steps with input, output, and cache read tokens', () => {

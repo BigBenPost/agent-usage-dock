@@ -374,6 +374,21 @@ export class UsageStore {
     Object.assign(this.data, totals);
   }
 
+  deleteRecords(ids: Iterable<string>): number {
+    let removed = 0;
+    for (const id of ids) {
+      if (Object.prototype.hasOwnProperty.call(this.data.records, id)) {
+        delete this.data.records[id];
+        removed++;
+      }
+    }
+    if (removed) {
+      this.reaggregate();
+      this.dirty = true;
+    }
+    return removed;
+  }
+
   markDirty(): void {
     this.dirty = true;
   }
